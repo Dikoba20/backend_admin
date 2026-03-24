@@ -128,3 +128,7 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+ANTHROPIC_API_KEY = 'sk-ant-api03-VOTRE_VRAIE_CLE_COPIEE_ICI'
+GEMINI_API_KEY = 'AIzaSyBp4f34qO6JQ98B642WB_sIZI181FLkz4I'
+
+

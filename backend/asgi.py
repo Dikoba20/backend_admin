@@ -1,4 +1,4 @@
-"""
+pip install reportlab qrcode[pil]"""
 ASGI config for backend project.
 
 It exposes the ASGI callable as a module-level variable named ``application``.
