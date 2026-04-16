@@ -2,6 +2,7 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+
     # ── TEST ──────────────────────────────────────────────────────────────────
     path('test/',                                       views.test_connection),
 
@@ -13,7 +14,14 @@ urlpatterns = [
     path('mot-de-passe-oublie/',                        views.mot_de_passe_oublie),
     path('verifier-otp-reset/',                         views.verifier_otp_reset),
     path('reinitialiser-pin/',                          views.reinitialiser_pin),
+
+    # ✅ CORRIGE : alias pour le frontend qui appelle /api/reinitialiser-mot-de-passe/
+    path('reinitialiser-mot-de-passe/',                 views.reinitialiser_mot_de_passe),
+
     path('profil/',                                     views.profil),
+
+    # ✅ CONNEXION AGENT / ADMIN — portail web (email + password)
+    path('connexion-agent/',                            views.connexion_agent),
 
     # ── VÉHICULES ─────────────────────────────────────────────────────────────
     path('vehicules/',                                  views.vehicules),
@@ -63,4 +71,26 @@ urlpatterns = [
 
     path('admin/notifications/envoyer/',                views.admin_envoyer_notification),
     path('admin/notifications/historique/',             views.admin_notifications_historique),
+
+    path('admin/tarifs/',                               views.admin_tarifs),
+    path('admin/export/<str:type_export>/',             views.admin_export),
+
+    # ── AGENT ─────────────────────────────────────────────────────────────────
+    path('agent/connexion/',                            views.connexion_agent),
+
+    path('agent/contrats/',                             views.agent_contrats),
+    path('agent/contrats/<int:contrat_id>/',            views.agent_contrat_detail),
+
+    path('agent/messages/envoyer/',                     views.agent_envoyer_message),
+    path('agent/messages/client/<int:client_id>/',      views.agent_messages_client),
+
+    path('agent/sinistres/',                            views.agent_sinistres),
+    path('agent/sinistres/<int:sinistre_id>/',          views.agent_sinistre_detail),
+
+    # ── EXPERT ────────────────────────────────────────────────────────────────
+    path('expert/sinistres/',                           views.expert_sinistres),
+    path('expert/sinistres/<int:sinistre_id>/',         views.expert_sinistre_detail),
+    path('expert/sinistres/<int:sinistre_id>/rapport/', views.expert_soumettre_rapport),
+    path('expert/sinistres/<int:sinistre_id>/rdv/',     views.expert_planifier_rdv),
+    path('expert/sinistres/<int:sinistre_id>/cloturer/',views.expert_cloturer),
 ]

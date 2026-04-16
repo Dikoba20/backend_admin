@@ -24,6 +24,9 @@ class Utilisateur(models.Model):
         db_table = 'UTILISATEURS'
         managed  = False
 
+    def __str__(self):
+        return f"{self.prenom} {self.nom} ({self.telephone})"
+
 
 class Vehicule(models.Model):
     id               = models.AutoField(primary_key=True, db_column='ID')
@@ -36,6 +39,11 @@ class Vehicule(models.Model):
     valeur_venale    = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, db_column='VALEUR_VENALE')
     couleur          = models.CharField(max_length=50, null=True, blank=True, db_column='COULEUR')
     energie          = models.CharField(max_length=20, null=True, blank=True, db_column='ENERGIE')
+
+    # ✅ CHAMPS AJOUTES — nécessaires pour le calcul de prime
+    puissance_cv     = models.IntegerField(null=True, blank=True, default=7, db_column='PUISSANCE_CV')
+    nombre_places    = models.IntegerField(null=True, blank=True, default=5, db_column='NOMBRE_PLACES')
+
     photo_url        = models.CharField(max_length=500, null=True, blank=True, db_column='PHOTO_URL')
     carte_grise_url  = models.CharField(max_length=500, null=True, blank=True, db_column='CARTE_GRISE_URL')
     statut           = models.CharField(max_length=20, default='ACTIF', db_column='STATUT')
@@ -44,6 +52,9 @@ class Vehicule(models.Model):
     class Meta:
         db_table = 'VEHICULES'
         managed  = False
+
+    def __str__(self):
+        return f"{self.marque} {self.modele} - {self.immatriculation}"
 
 
 class Contrat(models.Model):
@@ -69,6 +80,9 @@ class Contrat(models.Model):
         db_table = 'CONTRATS'
         managed  = False
 
+    def __str__(self):
+        return f"{self.numero_contrat} - {self.statut}"
+
 
 class Paiement(models.Model):
     id                = models.AutoField(primary_key=True, db_column='ID')
@@ -86,6 +100,9 @@ class Paiement(models.Model):
     class Meta:
         db_table = 'PAIEMENTS'
         managed  = False
+
+    def __str__(self):
+        return f"{self.reference} - {self.montant} MRU"
 
 
 class Sinistre(models.Model):
@@ -112,6 +129,9 @@ class Sinistre(models.Model):
         db_table = 'SINISTRES'
         managed  = False
 
+    def __str__(self):
+        return f"{self.numero_sinistre} - {self.statut}"
+
 
 class Document(models.Model):
     id            = models.AutoField(primary_key=True, db_column='ID')
@@ -130,18 +150,24 @@ class Document(models.Model):
         db_table = 'DOCUMENTS'
         managed  = False
 
+    def __str__(self):
+        return f"{self.type_document} - {self.nom_fichier}"
+
 
 class Notification(models.Model):
-    id            = models.AutoField(primary_key=True, db_column='ID')
-    utilisateur   = models.ForeignKey(Utilisateur, on_delete=models.CASCADE, db_column='UTILISATEUR_ID')
-    titre         = models.CharField(max_length=200, db_column='TITRE')
-    message       = models.TextField(db_column='MESSAGE')
-    type_notif    = models.CharField(max_length=30, default='INFO', db_column='TYPE_NOTIF')
-    lu            = models.IntegerField(default=0, db_column='LU')
-    date_envoi    = models.DateTimeField(auto_now_add=True, db_column='DATE_ENVOI')
-    date_lecture  = models.DateTimeField(null=True, blank=True, db_column='DATE_LECTURE')
-    lien_action   = models.CharField(max_length=500, null=True, blank=True, db_column='LIEN_ACTION')
+    id           = models.AutoField(primary_key=True, db_column='ID')
+    utilisateur  = models.ForeignKey(Utilisateur, on_delete=models.CASCADE, db_column='UTILISATEUR_ID')
+    titre        = models.CharField(max_length=200, db_column='TITRE')
+    message      = models.TextField(db_column='MESSAGE')
+    type_notif   = models.CharField(max_length=30, default='INFO', db_column='TYPE_NOTIF')
+    lu           = models.IntegerField(default=0, db_column='LU')
+    date_envoi   = models.DateTimeField(auto_now_add=True, db_column='DATE_ENVOI')
+    date_lecture = models.DateTimeField(null=True, blank=True, db_column='DATE_LECTURE')
+    lien_action  = models.CharField(max_length=500, null=True, blank=True, db_column='LIEN_ACTION')
 
     class Meta:
         db_table = 'NOTIFICATIONS'
         managed  = False
+
+    def __str__(self):
+        return f"{self.titre} -> {self.utilisateur}"

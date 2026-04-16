@@ -10,7 +10,8 @@ import random, jwt, uuid, io, base64, requests as req_lib, csv
 from django.conf import settings
 from django.http import HttpResponse
 
-import google.generativeai as genai
+# ✅ CORRIGE : migration vers le nouveau package google.genai
+import google.genai as genai
 import PIL.Image
 
 import qrcode
@@ -83,22 +84,48 @@ APP_METHODE_MAP = {
 }
 
 def calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree_mois):
+    """
+    Tarification officielle assurance automobile Mauritanie.
+    La prime varie selon la puissance fiscale du vehicule (CV),
+    le nombre de places, le type d'assurance et la duree.
+    """
     cv = int(puissance_cv or 7)
-    if cv <= 7:      tarif_cv = 8_000
+
+    # Tarif de base selon puissance fiscale (CV)
+    if cv <= 4:      tarif_cv = 4_000
+    elif cv <= 6:    tarif_cv = 6_000
+    elif cv <= 7:    tarif_cv = 8_000
     elif cv <= 10:   tarif_cv = 12_000
-    elif cv <= 15:   tarif_cv = 18_000
-    else:            tarif_cv = 25_000
+    elif cv <= 13:   tarif_cv = 16_000
+    elif cv <= 15:   tarif_cv = 20_000
+    elif cv <= 20:   tarif_cv = 26_000
+    else:            tarif_cv = 32_000
+
+    # Supplement selon nombre de places
     places = int(nombre_places or 5)
-    if places <= 5:   supplement_places = 0
-    elif places <= 9: supplement_places = 2_000
-    else:             supplement_places = 5_000
+    if places <= 5:    supplement_places = 0
+    elif places <= 9:  supplement_places = 3_000
+    elif places <= 15: supplement_places = 7_000
+    elif places <= 30: supplement_places = 12_000
+    else:              supplement_places = 18_000
+
+    # Coefficient type assurance
     coef_type = 2.5 if type_assurance == 'TOUS_RISQUES' else 1.0
-    coefs_duree = {3: 0.30, 6: 0.55, 12: 1.00}
+
+    # Coefficient duree (regle courte duree Mauritanie)
+    coefs_duree = {3: 0.35, 6: 0.60, 12: 1.00}
     coef_duree  = coefs_duree.get(int(duree_mois), 1.00)
+
     prime = round((tarif_cv + supplement_places) * coef_type * coef_duree, 2)
-    return prime, {'tarif_cv': tarif_cv, 'supplement_places': supplement_places,
-                   'coef_type': coef_type, 'coef_duree': coef_duree,
-                   'puissance_cv': cv, 'nombre_places': places}
+
+    return prime, {
+        'tarif_cv':          tarif_cv,
+        'supplement_places': supplement_places,
+        'coef_type':         coef_type,
+        'coef_duree':        coef_duree,
+        'puissance_cv':      cv,
+        'nombre_places':     places,
+    }
 
 # ── TEST ──────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
@@ -117,8 +144,7 @@ def ia_verifier_carte_grise(request):
     if not api_key:
         return Response({'success': False, 'message': 'Cle API Gemini non configuree.'}, status=500)
     try:
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-1.5-pro')
+        client = genai.Client(api_key=api_key)
         image_data = base64.b64decode(image_base64)
         image      = PIL.Image.open(io.BytesIO(image_data))
         prompt = ('Analyse cette image et reponds UNIQUEMENT en JSON valide sans aucun texte avant ou apres.\n\n'
@@ -127,7 +153,10 @@ def ia_verifier_carte_grise(request):
             '"chassis": null, "proprietaire": null, "marque": null, "type": null, "genre": null,'
             '"energie": null, "puissance_cv": null, "nombre_places": null, "couleur": null, "annee": null}}\n'
             'Si ce n\'est PAS une carte grise, mets "donnees": null.')
-        resp   = model.generate_content([prompt, image])
+        resp   = client.models.generate_content(
+            model='gemini-1.5-pro',
+            contents=[prompt, image],
+        )
         text   = resp.text.replace('```json', '').replace('```', '').strip()
         import json as _json
         result = _json.loads(text)
@@ -146,14 +175,16 @@ def ia_verifier_photo_vehicule(request):
     if not api_key:
         return Response({'success': False, 'message': 'Cle API Gemini non configuree.'}, status=500)
     try:
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-1.5-pro')
+        client = genai.Client(api_key=api_key)
         image_data = base64.b64decode(image_base64)
         image      = PIL.Image.open(io.BytesIO(image_data))
-        resp   = model.generate_content([
-            'Reponds UNIQUEMENT en JSON. Verifie si cette image montre un vehicule automobile. Format: {"valide": true/false, "message": "explication"}',
-            image
-        ])
+        resp   = client.models.generate_content(
+            model='gemini-1.5-pro',
+            contents=[
+                'Reponds UNIQUEMENT en JSON. Verifie si cette image montre un vehicule automobile. Format: {"valide": true/false, "message": "explication"}',
+                image,
+            ],
+        )
         text   = resp.text.replace('```json', '').replace('```', '').strip()
         import json as _json
         result = _json.loads(text)
@@ -278,6 +309,7 @@ def verifier_otp_reset(request):
 
 @api_view(['POST'])
 def reinitialiser_pin(request):
+    """Ancienne route — conservée pour compatibilité."""
     serializer = ReinitialisationPinSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({'success': False, 'errors': serializer.errors}, status=400)
@@ -299,6 +331,66 @@ def reinitialiser_pin(request):
         return Response({'success': False, 'message': 'Utilisateur non trouve.'}, status=404)
     user.code_pin = make_password(nouveau_pin); user.save()
     return Response({'success': True, 'message': 'Code PIN reinitialise avec succes.'})
+
+
+# ✅ NOUVELLE ROUTE — appelée par le frontend Flutter sur /api/reinitialiser-mot-de-passe/
+@api_view(['POST'])
+def reinitialiser_mot_de_passe(request):
+    """
+    Réinitialisation du mot de passe (code PIN) via reset_token JWT.
+    Appelée par le frontend sur POST /api/reinitialiser-mot-de-passe/
+
+    Body attendu :
+    {
+        "reset_token": "<token reçu après verifier-otp-reset>",
+        "nouveau_mot_de_passe": "Diko2002",      ← champ utilisé par le frontend
+        "confirmer_mot_de_passe": "Diko2002"     ← optionnel mais recommandé
+    }
+    """
+    reset_token          = request.data.get('reset_token', '').strip()
+    nouveau_mot_de_passe = request.data.get('nouveau_mot_de_passe', '').strip()
+    confirmer            = request.data.get('confirmer_mot_de_passe', '').strip()
+
+    # Validation basique
+    if not reset_token:
+        return Response({'success': False, 'message': 'reset_token requis.'}, status=400)
+    if not nouveau_mot_de_passe:
+        return Response({'success': False, 'message': 'nouveau_mot_de_passe requis.'}, status=400)
+    if confirmer and nouveau_mot_de_passe != confirmer:
+        return Response({'success': False, 'message': 'Les mots de passe ne correspondent pas.'}, status=400)
+
+    # Validation longueur/complexité (6-8 caractères, maj, min, chiffre)
+    import re
+    if not (6 <= len(nouveau_mot_de_passe) <= 8):
+        return Response({'success': False, 'message': 'Le mot de passe doit contenir entre 6 et 8 caractères.'}, status=400)
+    if not re.search(r'[A-Z]', nouveau_mot_de_passe):
+        return Response({'success': False, 'message': 'Le mot de passe doit contenir au moins une majuscule.'}, status=400)
+    if not re.search(r'[a-z]', nouveau_mot_de_passe):
+        return Response({'success': False, 'message': 'Le mot de passe doit contenir au moins une minuscule.'}, status=400)
+    if not re.search(r'[0-9]', nouveau_mot_de_passe):
+        return Response({'success': False, 'message': 'Le mot de passe doit contenir au moins un chiffre.'}, status=400)
+
+    # Vérification du token JWT
+    try:
+        payload = jwt.decode(reset_token, settings.SECRET_KEY, algorithms=['HS256'])
+        if payload.get('action') != 'reset_pin':
+            raise jwt.InvalidTokenError('Action invalide dans le token.')
+    except jwt.ExpiredSignatureError:
+        return Response({'success': False, 'message': 'Token expire. Recommencez la procedure.'}, status=401)
+    except jwt.InvalidTokenError:
+        return Response({'success': False, 'message': 'Token invalide.'}, status=401)
+
+    # Mise à jour du mot de passe
+    try:
+        user = Utilisateur.objects.get(id=payload['user_id'])
+    except Utilisateur.DoesNotExist:
+        return Response({'success': False, 'message': 'Utilisateur non trouve.'}, status=404)
+
+    user.code_pin = make_password(nouveau_mot_de_passe)
+    user.save()
+
+    return Response({'success': True, 'message': 'Mot de passe reinitialise avec succes. Vous pouvez vous connecter.'})
+
 
 # ── PROFIL ────────────────────────────────────────────────────────────────────
 @api_view(['GET', 'PUT'])
@@ -330,7 +422,10 @@ def vehicules(request):
             immatriculation=data['immatriculation'], numero_chassis=data['numero_chassis'],
             valeur_venale=data.get('valeur_venale'), couleur=data.get('couleur',''),
             energie=data.get('energie',''), photo_url=data.get('photo_url',''),
-            carte_grise_url=data.get('carte_grise_url',''), statut='ACTIF',
+            carte_grise_url=data.get('carte_grise_url',''),
+            puissance_cv=int(request.data.get('puissance_cv') or data.get('puissance_cv') or 7),
+            nombre_places=int(request.data.get('nombre_places') or data.get('nombre_places') or 5),
+            statut='ACTIF',
         )
     except IntegrityError:
         return Response({'success': False, 'message': 'Immatriculation ou chassis deja utilise.'}, status=400)
@@ -378,8 +473,10 @@ def contrats(request):
         vehicule = Vehicule.objects.get(id=vdata['vehicule_id'], utilisateur=user)
     except Vehicule.DoesNotExist:
         return Response({'success': False, 'message': 'Vehicule non trouve.'}, status=404)
+    numero_contrat = 'CTR-' + str(uuid.uuid4()).replace('-', '').upper()[:10]
     contrat = Contrat.objects.create(
-        numero_contrat='', utilisateur=user, vehicule=vehicule,
+        numero_contrat=numero_contrat,
+        utilisateur=user, vehicule=vehicule,
         type_assurance=vdata['type_assurance'], duree_mois=vdata['duree_mois'],
         prime_montant=vdata['prime_montant'], date_debut=vdata['date_debut'],
         date_fin=vdata['date_fin'], signature_url=vdata.get('signature_url',''), statut='EN_ATTENTE',
@@ -399,14 +496,28 @@ def calculer_prime(request):
         vehicule = Vehicule.objects.get(id=vehicule_id, utilisateur=user)
     except Vehicule.DoesNotExist:
         return Response({'success': False, 'message': 'Vehicule non trouve.'}, status=404)
-    puissance_cv  = getattr(vehicule, 'puissance_cv',  7)
-    nombre_places = getattr(vehicule, 'nombre_places', 5)
+
+    age = date.today().year - vehicule.annee
+    if type_assurance == 'TOUS_RISQUES' and age > 15:
+        return Response({
+            'success': False,
+            'message': f'Vehicule trop ancien ({age} ans) pour Tous Risques. Maximum autorise : 15 ans.'
+        }, status=400)
+
+    puissance_cv  = vehicule.puissance_cv  or int(request.data.get('puissance_cv')  or 7)
+    nombre_places = vehicule.nombre_places or int(request.data.get('nombre_places') or 5)
+
     prime, detail = calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree_mois)
     return Response({'success': True, 'prime_montant': prime, 'detail': {
-        'puissance_cv': detail['puissance_cv'], 'nombre_places': detail['nombre_places'],
-        'tarif_cv': detail['tarif_cv'], 'supplement_places': detail['supplement_places'],
-        'coef_type': detail['coef_type'], 'coef_duree': detail['coef_duree'],
-        'type_assurance': type_assurance, 'duree_mois': duree_mois,
+        'puissance_cv':      detail['puissance_cv'],
+        'nombre_places':     detail['nombre_places'],
+        'tarif_cv':          detail['tarif_cv'],
+        'supplement_places': detail['supplement_places'],
+        'coef_type':         detail['coef_type'],
+        'coef_duree':        detail['coef_duree'],
+        'type_assurance':    type_assurance,
+        'duree_mois':        duree_mois,
+        'age_vehicule':      age,
     }})
 
 @api_view(['GET', 'PUT'])
@@ -564,8 +675,10 @@ def renouveler_contrat(request, contrat_id):
         return Response({'success': False, 'message': 'app_paiement requis.'}, status=400)
     nouvelle_debut = contrat_ancien.date_fin; duree = contrat_ancien.duree_mois
     nouvelle_fin = nouvelle_debut.replace(month=((nouvelle_debut.month-1+duree)%12)+1, year=nouvelle_debut.year+(nouvelle_debut.month-1+duree)//12)
+    numero_renouvellement = 'RNW-' + str(uuid.uuid4()).replace('-', '').upper()[:10]
     nouveau_contrat = Contrat.objects.create(
-        numero_contrat='', utilisateur=user, vehicule=contrat_ancien.vehicule,
+        numero_contrat=numero_renouvellement,
+        utilisateur=user, vehicule=contrat_ancien.vehicule,
         type_assurance=contrat_ancien.type_assurance, duree_mois=contrat_ancien.duree_mois,
         prime_montant=contrat_ancien.prime_montant, date_debut=nouvelle_debut, date_fin=nouvelle_fin, statut='ACTIF',
     )
@@ -601,8 +714,10 @@ def sinistres(request):
         return Response({'success': False, 'message': 'Contrat non trouve.'}, status=404)
     if contrat.statut != 'ACTIF':
         return Response({'success': False, 'message': 'Le contrat doit etre ACTIF pour declarer un sinistre.'}, status=400)
+    numero_sinistre = 'SIN-' + str(uuid.uuid4()).replace('-', '').upper()[:10]
     sinistre = Sinistre.objects.create(
-        numero_sinistre='', contrat=contrat, utilisateur=user,
+        numero_sinistre=numero_sinistre,
+        contrat=contrat, utilisateur=user,
         description=data['description'], lieu_accident=data.get('lieu_accident',''),
         latitude=data.get('latitude'), longitude=data.get('longitude'),
         date_accident=data['date_accident'], statut='DECLARE',
@@ -721,7 +836,10 @@ def require_admin(request):
 def admin_dashboard(request):
     admin, err = get_admin_from_token(request)
     if err: return err
+
     from django.db.models import Sum
+    from dateutil.relativedelta import relativedelta
+
     today      = date.today()
     debut_mois = today.replace(day=1)
 
@@ -734,7 +852,6 @@ def admin_dashboard(request):
     primes_total = float(Paiement.objects.filter(statut='CONFIRME').aggregate(total=Sum('montant'))['total'] or 0)
     primes_mois  = float(Paiement.objects.filter(statut='CONFIRME', date_paiement__gte=debut_mois).aggregate(total=Sum('montant'))['total'] or 0)
 
-    from dateutil.relativedelta import relativedelta
     evolution = []
     for i in range(5, -1, -1):
         d = today - relativedelta(months=i)
@@ -886,7 +1003,7 @@ def admin_sinistres(request):
     statut = request.GET.get('statut')
     if statut and statut != 'TOUS': qs = qs.filter(statut=statut)
     data = [{'id':s.id,'numero':s.numero_sinistre,'client':f'{s.utilisateur.prenom} {s.utilisateur.nom}',
-             'telephone':s.utilisateur.telephone,'description':s.description,'lieu':s.lieu_accident or '',
+             'telephone':s.utilisateur.telephone,'description':str(s.description),'lieu':s.lieu_accident or '',
              'date_accident':str(s.date_accident)[:10] if s.date_accident else '',
              'date_decl':str(s.date_declaration)[:10] if s.date_declaration else '',
              'statut':s.statut,'contrat':s.contrat.numero_contrat} for s in qs]
@@ -912,7 +1029,7 @@ def admin_sinistre_detail(request, sinistre_id):
 
 
 # ══════════════════════════════════════════════════════
-# ADMIN — NOTIFICATIONS  ← MODIFIE ICI
+# ADMIN — NOTIFICATIONS
 # ══════════════════════════════════════════════════════
 @api_view(['POST'])
 def admin_envoyer_notification(request):
@@ -922,12 +1039,11 @@ def admin_envoyer_notification(request):
     titre          = request.data.get('titre', '')
     message        = request.data.get('message', '')
     dest           = request.data.get('destinataires', 'TOUS')
-    utilisateur_id = request.data.get('utilisateur_id')  # pour envoi individuel
+    utilisateur_id = request.data.get('utilisateur_id')
 
     if not titre or not message:
         return Response({'success': False, 'message': 'Titre et message requis.'}, status=400)
 
-    # ── Envoi individuel (1 seule personne) ───────────
     if dest == 'INDIVIDUEL' or utilisateur_id:
         if not utilisateur_id:
             return Response({'success': False, 'message': 'utilisateur_id requis pour un envoi individuel.'}, status=400)
@@ -937,14 +1053,12 @@ def admin_envoyer_notification(request):
             return Response({'success': False, 'message': 'Utilisateur non trouve ou inactif.'}, status=404)
         creer_notification(u, titre, message, type_notif='INFO')
         return Response({
-            'success':         True,
-            'message':         f'Notification envoyee a {u.prenom} {u.nom}.',
-            'count':           1,
-            'nb_destinataires': 1,
-            'destinataire':    f'{u.prenom} {u.nom}',
+            'success': True,
+            'message': f'Notification envoyee a {u.prenom} {u.nom}.',
+            'count': 1, 'nb_destinataires': 1,
+            'destinataire': f'{u.prenom} {u.nom}',
         })
 
-    # ── Envoi par groupe ──────────────────────────────
     if dest == 'TOUS':
         users = Utilisateur.objects.filter(statut='ACTIF')
     else:
@@ -956,10 +1070,9 @@ def admin_envoyer_notification(request):
         nb += 1
 
     return Response({
-        'success':         True,
-        'message':         f'Notification envoyee a {nb} utilisateur(s).',
-        'count':           nb,
-        'nb_destinataires': nb,
+        'success': True,
+        'message': f'Notification envoyee a {nb} utilisateur(s).',
+        'count': nb, 'nb_destinataires': nb,
     })
 
 
@@ -968,9 +1081,12 @@ def admin_notifications_historique(request):
     admin, err = get_admin_from_token(request)
     if err: return err
     from django.db.models import Count, Max
-    notifs = Notification.objects.values('titre','message','type_notif').annotate(
-        nb=Count('id'), derniere=Max('date_envoi')).order_by('-derniere')[:20]
-    return Response({'success': True, 'historique': list(notifs)})
+    notifs = Notification.objects.values('titre', 'type_notif').annotate(
+        nb=Count('id'), derniere=Max('date_envoi')
+    ).order_by('-derniere')[:20]
+    data = [{'titre': n['titre'], 'type_notif': n['type_notif'],
+              'nb': n['nb'], 'derniere': str(n['derniere'])[:19]} for n in notifs]
+    return Response({'success': True, 'historique': data})
 
 
 # ══════════════════════════════════════════════════════
@@ -999,7 +1115,7 @@ def admin_export(request, type_export):
         writer.writerow(['N Sinistre','Contrat','Client','Description','Date accident','Statut'])
         for s in Sinistre.objects.select_related('utilisateur','contrat').order_by('-date_declaration'):
             writer.writerow([s.numero_sinistre,s.contrat.numero_contrat,f'{s.utilisateur.prenom} {s.utilisateur.nom}',
-                s.description,str(s.date_accident)[:10] if s.date_accident else '',s.statut])
+                str(s.description),str(s.date_accident)[:10] if s.date_accident else '',s.statut])
     elif type_export == 'paiements':
         writer.writerow(['Reference','Contrat','Client','Montant MRU','Methode','Statut','Date'])
         for p in Paiement.objects.select_related('contrat','utilisateur').order_by('-date_paiement'):
@@ -1041,3 +1157,601 @@ def admin_stats_contrats_mois(request):
         .values('mois').annotate(total=Count('id')).order_by('-mois')[:6])
     data = [{'mois':str(s['mois'])[:7],'total':s['total']} for s in stats]
     return Response({'success': True, 'stats': list(reversed(data))})
+
+
+# ══════════════════════════════════════════════════════
+# AGENT — CONNEXION PAR EMAIL + PASSWORD
+# ══════════════════════════════════════════════════════
+@api_view(['POST'])
+def connexion_agent(request):
+    email    = request.data.get('email', '').strip()
+    password = request.data.get('password', '').strip()
+
+    if not email or not password:
+        return Response(
+            {'success': False, 'message': 'Email et mot de passe requis.'},
+            status=400
+        )
+
+    try:
+        user = Utilisateur.objects.get(email=email)
+    except Utilisateur.DoesNotExist:
+        return Response(
+            {'success': False, 'message': 'Email ou mot de passe incorrect.'},
+            status=401
+        )
+
+    if user.role not in ['AGENT', 'ADMIN']:
+        return Response(
+            {'success': False, 'message': 'Acces refuse. Portail reserve aux agents.'},
+            status=403
+        )
+
+    if user.statut == 'INACTIF':
+        return Response({'success': False, 'message': 'Compte non active.'}, status=403)
+    if user.statut == 'SUSPENDU':
+        return Response({'success': False, 'message': "Compte suspendu. Contactez l'administrateur."}, status=403)
+
+    if not check_password(password, user.code_pin):
+        return Response(
+            {'success': False, 'message': 'Email ou mot de passe incorrect.'},
+            status=401
+        )
+
+    token = generer_token(user)
+    return Response({
+        'success': True,
+        'message': f'Bienvenue {user.prenom} !',
+        'token':   token,
+        'user':    UtilisateurSerializer(user).data,
+    })
+
+
+# ══════════════════════════════════════════════════════
+# AGENT — LISTE CONTRATS
+# ══════════════════════════════════════════════════════
+@api_view(['GET'])
+def agent_contrats(request):
+    agent, err = get_admin_from_token(request)
+    if err: return err
+
+    qs = Contrat.objects.select_related('utilisateur', 'vehicule').order_by('-date_souscription')
+
+    statut = request.GET.get('statut')
+    type_a = request.GET.get('type_assurance')
+    search = request.GET.get('search', '')
+
+    if statut and statut != 'TOUS':
+        qs = qs.filter(statut=statut)
+    if type_a and type_a != 'TOUS':
+        qs = qs.filter(type_assurance=type_a)
+    if search:
+        from django.db.models import Q
+        qs = qs.filter(
+            Q(numero_contrat__icontains=search) |
+            Q(utilisateur__nom__icontains=search) |
+            Q(utilisateur__prenom__icontains=search) |
+            Q(vehicule__immatriculation__icontains=search)
+        )
+
+    data = [{
+        'id':           c.id,
+        'numero':       c.numero_contrat,
+        'client':       f'{c.utilisateur.prenom} {c.utilisateur.nom}',
+        'client_id':    c.utilisateur.id,
+        'telephone':    c.utilisateur.telephone,
+        'email':        c.utilisateur.email or '',
+        'type':         c.type_assurance,
+        'duree':        c.duree_mois,
+        'prime':        float(c.prime_montant),
+        'statut':       c.statut,
+        'date_debut':   str(c.date_debut),
+        'date_fin':     str(c.date_fin),
+        'vehicule':     f'{c.vehicule.marque} {c.vehicule.modele}',
+        'immat':        c.vehicule.immatriculation,
+        'date_souscription': str(c.date_souscription)[:10],
+    } for c in qs]
+
+    return Response({'success': True, 'contrats': data, 'total': len(data)})
+
+
+@api_view(['GET', 'PUT'])
+def agent_contrat_detail(request, contrat_id):
+    agent, err = get_admin_from_token(request)
+    if err: return err
+
+    try:
+        c = Contrat.objects.select_related('utilisateur', 'vehicule').get(id=contrat_id)
+    except Contrat.DoesNotExist:
+        return Response({'success': False, 'message': 'Contrat non trouve.'}, status=404)
+
+    if request.method == 'GET':
+        return Response({'success': True, 'contrat': ContratSerializer(c).data})
+
+    nouveau_statut = request.data.get('statut')
+    STATUTS_VALIDES = ['EN_ATTENTE', 'ACTIF', 'EXPIRE', 'SUSPENDU', 'ANNULE', 'RENOUVELE']
+    if nouveau_statut and nouveau_statut in STATUTS_VALIDES:
+        ancien = c.statut
+        c.statut = nouveau_statut
+        c.save()
+        creer_notification(
+            c.utilisateur,
+            f'Contrat {c.numero_contrat} mis a jour',
+            f'Statut de votre contrat : {ancien} -> {nouveau_statut}',
+            type_notif='CONTRAT',
+            lien=f'/contrats/{c.id}/'
+        )
+        return Response({'success': True, 'message': f'Statut mis a jour : {nouveau_statut}'})
+
+    return Response({'success': False, 'message': 'Statut invalide.'}, status=400)
+
+
+# ══════════════════════════════════════════════════════
+# AGENT — MESSAGERIE INTERNE
+# ══════════════════════════════════════════════════════
+@api_view(['POST'])
+def agent_envoyer_message(request):
+    agent, err = get_admin_from_token(request)
+    if err: return err
+
+    client_id  = request.data.get('client_id')
+    message    = request.data.get('message', '').strip()
+    sujet      = request.data.get('sujet', 'Message de votre agent').strip()
+    contrat_id = request.data.get('contrat_id')
+
+    if not client_id or not message:
+        return Response({'success': False, 'message': 'client_id et message requis.'}, status=400)
+
+    try:
+        client = Utilisateur.objects.get(id=client_id, role='CLIENT')
+    except Utilisateur.DoesNotExist:
+        return Response({'success': False, 'message': 'Client non trouve.'}, status=404)
+
+    lien = f'/contrats/{contrat_id}/' if contrat_id else None
+
+    creer_notification(
+        client,
+        titre=sujet,
+        message=f'[Agent {agent.prenom} {agent.nom}] : {message}',
+        type_notif='INFO',
+        lien=lien,
+    )
+
+    return Response({
+        'success': True,
+        'message': f'Message envoye a {client.prenom} {client.nom}.',
+        'destinataire': f'{client.prenom} {client.nom}',
+    })
+
+
+@api_view(['GET'])
+def agent_messages_client(request, client_id):
+    agent, err = get_admin_from_token(request)
+    if err: return err
+
+    try:
+        client = Utilisateur.objects.get(id=client_id)
+    except Utilisateur.DoesNotExist:
+        return Response({'success': False, 'message': 'Client non trouve.'}, status=404)
+
+    notifs = Notification.objects.filter(
+        utilisateur=client,
+        type_notif='INFO',
+    ).order_by('-date_envoi')[:50]
+
+    data = [{
+        'id':         n.id,
+        'titre':      n.titre,
+        'message':    n.message,
+        'lu':         bool(n.lu),
+        'date_envoi': str(n.date_envoi)[:19],
+        'role':       'AGENT',
+    } for n in notifs]
+
+    return Response({
+        'success':    True,
+        'messages':   data,
+        'client_nom': f'{client.prenom} {client.nom}',
+    })
+
+
+# ══════════════════════════════════════════════════════
+# AGENT — SINISTRES
+# ══════════════════════════════════════════════════════
+@api_view(['GET'])
+def agent_sinistres(request):
+    agent, err = get_admin_from_token(request)
+    if err: return err
+
+    qs = Sinistre.objects.select_related('utilisateur', 'contrat').order_by('-date_declaration')
+    statut = request.GET.get('statut')
+    if statut and statut != 'TOUS':
+        qs = qs.filter(statut=statut)
+
+    data = [{
+        'id':              s.id,
+        'numero':          s.numero_sinistre,
+        'client':          f'{s.utilisateur.prenom} {s.utilisateur.nom}',
+        'client_id':       s.utilisateur.id,
+        'telephone':       s.utilisateur.telephone,
+        'contrat':         s.contrat.numero_contrat,
+        'description':     str(s.description),
+        'lieu':            s.lieu_accident or '',
+        'date_accident':   str(s.date_accident)[:10] if s.date_accident else '',
+        'date_declaration': str(s.date_declaration)[:10] if s.date_declaration else '',
+        'statut':          s.statut,
+        'montant_estime':  float(s.montant_estime) if s.montant_estime else None,
+    } for s in qs]
+
+    return Response({'success': True, 'sinistres': data, 'total': len(data)})
+
+
+@api_view(['PUT'])
+def agent_sinistre_detail(request, sinistre_id):
+    agent, err = get_admin_from_token(request)
+    if err: return err
+
+    try:
+        s = Sinistre.objects.select_related('utilisateur').get(id=sinistre_id)
+    except Sinistre.DoesNotExist:
+        return Response({'success': False, 'message': 'Sinistre non trouve.'}, status=404)
+
+    nouveau_statut = request.data.get('statut')
+    STATUTS_VALIDES = ['DECLARE', 'EN_COURS', 'EXPERTISE', 'APPROUVE', 'REJETE', 'CLOTURE', 'INDEMNISE']
+
+    if nouveau_statut and nouveau_statut in STATUTS_VALIDES:
+        ancien   = s.statut
+        s.statut = nouveau_statut
+        if nouveau_statut in ['CLOTURE', 'REJETE', 'INDEMNISE']:
+            s.date_cloture = timezone.now()
+        s.save()
+
+        creer_notification(
+            s.utilisateur,
+            f'Sinistre {s.numero_sinistre} mis a jour',
+            f'Statut : {ancien} -> {nouveau_statut}',
+            type_notif='SINISTRE',
+            lien=f'/sinistres/{s.id}/'
+        )
+        return Response({'success': True, 'message': f'Sinistre mis a jour : {nouveau_statut}'})
+
+    return Response({'success': False, 'message': 'Statut invalide.'}, status=400)
+
+
+# ══════════════════════════════════════════════════════
+# EXPERT — HELPER
+# ══════════════════════════════════════════════════════
+def get_expert_from_token(request):
+    user, err = get_user_from_token(request)
+    if err: return None, err
+    if user.role != 'EXPERT':
+        return None, Response(
+            {'success': False, 'message': 'Acces reserve aux experts.'},
+            status=403
+        )
+    return user, None
+
+
+# ── EXPERT : LISTE DES SINISTRES ASSIGNÉS ─────────────
+@api_view(['GET'])
+def expert_sinistres(request):
+    expert, err = get_expert_from_token(request)
+    if err: return err
+
+    qs = Sinistre.objects.select_related(
+        'utilisateur', 'contrat', 'contrat__vehicule'
+    ).filter(expert=expert).order_by('-date_declaration')
+
+    statut = request.GET.get('statut')
+    if statut and statut != 'TOUS':
+        qs = qs.filter(statut=statut)
+
+    data = [{
+        'id':               s.id,
+        'numero':           s.numero_sinistre,
+        'statut':           s.statut,
+        'description':      str(s.description),
+        'lieu_accident':    s.lieu_accident or '',
+        'latitude':         float(s.latitude)  if s.latitude  else None,
+        'longitude':        float(s.longitude) if s.longitude else None,
+        'date_accident':    str(s.date_accident)[:19]    if s.date_accident    else '',
+        'date_declaration': str(s.date_declaration)[:19] if s.date_declaration else '',
+        'date_expertise':   str(s.date_expertise)[:19]   if s.date_expertise   else None,
+        'date_cloture':     str(s.date_cloture)[:19]     if s.date_cloture     else None,
+        'montant_estime':   float(s.montant_estime)    if s.montant_estime    else None,
+        'montant_indemnise':float(s.montant_indemnise)  if s.montant_indemnise else None,
+        'rapport_expert':   str(s.rapport_expert) if s.rapport_expert else '',
+        'client': {
+            'id':        s.utilisateur.id,
+            'nom':       s.utilisateur.nom,
+            'prenom':    s.utilisateur.prenom,
+            'telephone': s.utilisateur.telephone,
+            'email':     s.utilisateur.email or '',
+            'adresse':   s.utilisateur.adresse or '',
+        },
+        'contrat': {
+            'id':             s.contrat.id,
+            'numero':         s.contrat.numero_contrat,
+            'type_assurance': s.contrat.type_assurance,
+            'date_debut':     str(s.contrat.date_debut),
+            'date_fin':       str(s.contrat.date_fin),
+        },
+        'vehicule': {
+            'marque':          s.contrat.vehicule.marque,
+            'modele':          s.contrat.vehicule.modele,
+            'annee':           s.contrat.vehicule.annee,
+            'immatriculation': s.contrat.vehicule.immatriculation,
+            'couleur':         s.contrat.vehicule.couleur or '',
+            'energie':         s.contrat.vehicule.energie or '',
+            'valeur_venale':   float(s.contrat.vehicule.valeur_venale) if s.contrat.vehicule.valeur_venale else None,
+        },
+        'documents': [{
+            'id':           d.id,
+            'type':         d.type_document,
+            'nom':          d.nom_fichier,
+            'url':          d.url_fichier,
+            'date_upload':  str(d.date_upload)[:10],
+        } for d in Document.objects.filter(sinistre=s)],
+    } for s in qs]
+
+    stats = {
+        'total':     qs.count(),
+        'en_cours':  qs.filter(statut='EN_COURS').count(),
+        'expertise': qs.filter(statut='EXPERTISE').count(),
+        'clotures':  qs.filter(statut__in=['CLOTURE', 'INDEMNISE']).count(),
+    }
+
+    return Response({'success': True, 'sinistres': data, 'stats': stats})
+
+
+@api_view(['GET'])
+def expert_sinistre_detail(request, sinistre_id):
+    expert, err = get_expert_from_token(request)
+    if err: return err
+
+    try:
+        s = Sinistre.objects.select_related(
+            'utilisateur', 'contrat', 'contrat__vehicule'
+        ).get(id=sinistre_id, expert=expert)
+    except Sinistre.DoesNotExist:
+        return Response({'success': False, 'message': 'Sinistre non trouve ou non assigne.'}, status=404)
+
+    return Response({'success': True, 'sinistre': {
+        'id':               s.id,
+        'numero':           s.numero_sinistre,
+        'statut':           s.statut,
+        'description':      str(s.description),
+        'lieu_accident':    s.lieu_accident or '',
+        'latitude':         float(s.latitude)  if s.latitude  else None,
+        'longitude':        float(s.longitude) if s.longitude else None,
+        'date_accident':    str(s.date_accident)[:19]    if s.date_accident    else '',
+        'date_declaration': str(s.date_declaration)[:19] if s.date_declaration else '',
+        'date_expertise':   str(s.date_expertise)[:19]   if s.date_expertise   else None,
+        'date_cloture':     str(s.date_cloture)[:19]     if s.date_cloture     else None,
+        'montant_estime':   float(s.montant_estime)    if s.montant_estime    else None,
+        'montant_indemnise':float(s.montant_indemnise)  if s.montant_indemnise else None,
+        'rapport_expert':   str(s.rapport_expert) if s.rapport_expert else '',
+        'client': {
+            'id':        s.utilisateur.id,
+            'nom':       s.utilisateur.nom,
+            'prenom':    s.utilisateur.prenom,
+            'telephone': s.utilisateur.telephone,
+            'email':     s.utilisateur.email or '',
+            'adresse':   s.utilisateur.adresse or '',
+            'nni':       s.utilisateur.nni or '',
+        },
+        'contrat': {
+            'id':             s.contrat.id,
+            'numero':         s.contrat.numero_contrat,
+            'type_assurance': s.contrat.type_assurance,
+            'prime_montant':  float(s.contrat.prime_montant),
+            'date_debut':     str(s.contrat.date_debut),
+            'date_fin':       str(s.contrat.date_fin),
+        },
+        'vehicule': {
+            'marque':          s.contrat.vehicule.marque,
+            'modele':          s.contrat.vehicule.modele,
+            'annee':           s.contrat.vehicule.annee,
+            'immatriculation': s.contrat.vehicule.immatriculation,
+            'couleur':         s.contrat.vehicule.couleur or '',
+            'energie':         s.contrat.vehicule.energie or '',
+            'numero_chassis':  s.contrat.vehicule.numero_chassis,
+            'valeur_venale':   float(s.contrat.vehicule.valeur_venale) if s.contrat.vehicule.valeur_venale else None,
+            'puissance_cv':    s.contrat.vehicule.puissance_cv,
+            'nombre_places':   s.contrat.vehicule.nombre_places,
+        },
+        'documents': [{
+            'id':          d.id,
+            'type':        d.type_document,
+            'nom':         d.nom_fichier,
+            'url':         d.url_fichier,
+            'date_upload': str(d.date_upload)[:10],
+        } for d in Document.objects.filter(sinistre=s)],
+    }})
+
+
+@api_view(['PUT'])
+def expert_soumettre_rapport(request, sinistre_id):
+    expert, err = get_expert_from_token(request)
+    if err: return err
+
+    try:
+        s = Sinistre.objects.select_related('utilisateur').get(id=sinistre_id, expert=expert)
+    except Sinistre.DoesNotExist:
+        return Response({'success': False, 'message': 'Sinistre non trouve.'}, status=404)
+
+    rapport        = request.data.get('rapport_expert', '').strip()
+    montant_estime = request.data.get('montant_estime')
+    montant_indemn = request.data.get('montant_indemnise')
+    nouveau_statut = request.data.get('statut')
+
+    STATUTS_VALIDES = ['EN_COURS', 'EXPERTISE', 'APPROUVE', 'REJETE', 'CLOTURE', 'INDEMNISE']
+
+    if not rapport:
+        return Response({'success': False, 'message': 'Le rapport est obligatoire.'}, status=400)
+
+    if nouveau_statut and nouveau_statut not in STATUTS_VALIDES:
+        return Response({'success': False, 'message': f'Statut invalide : {nouveau_statut}'}, status=400)
+
+    ancien_statut     = s.statut
+    s.rapport_expert  = rapport
+    if montant_estime  is not None: s.montant_estime   = float(montant_estime)
+    if montant_indemn  is not None: s.montant_indemnise = float(montant_indemn)
+    if nouveau_statut:
+        s.statut = nouveau_statut
+        if nouveau_statut == 'EXPERTISE':
+            s.date_expertise = timezone.now()
+        if nouveau_statut in ['CLOTURE', 'INDEMNISE', 'REJETE']:
+            s.date_cloture = timezone.now()
+
+    s.save()
+
+    creer_notification(
+        s.utilisateur,
+        f'Expertise sinistre {s.numero_sinistre}',
+        f"Rapport soumis par l'expert. Statut : {ancien_statut} -> {s.statut}."
+        + (f' Montant estime : {s.montant_estime} MRU.' if s.montant_estime else ''),
+        type_notif='SINISTRE',
+        lien=f'/sinistres/{s.id}/',
+    )
+
+    return Response({
+        'success': True,
+        'message': 'Rapport soumis avec succes.',
+        'sinistre': {
+            'id':                s.id,
+            'statut':            s.statut,
+            'rapport_expert':    str(s.rapport_expert),
+            'montant_estime':    float(s.montant_estime)    if s.montant_estime    else None,
+            'montant_indemnise': float(s.montant_indemnise) if s.montant_indemnise else None,
+            'date_expertise':    str(s.date_expertise)[:19] if s.date_expertise    else None,
+            'date_cloture':      str(s.date_cloture)[:19]   if s.date_cloture      else None,
+        },
+    })
+
+
+@api_view(['POST'])
+def expert_planifier_rdv(request, sinistre_id):
+    expert, err = get_expert_from_token(request)
+    if err: return err
+
+    try:
+        s = Sinistre.objects.select_related('utilisateur').get(id=sinistre_id, expert=expert)
+    except Sinistre.DoesNotExist:
+        return Response({'success': False, 'message': 'Sinistre non trouve.'}, status=404)
+
+    date_rdv = request.data.get('date_rdv', '').strip()
+    lieu_rdv = request.data.get('lieu_rdv', '').strip()
+    notes    = request.data.get('notes', '').strip()
+
+    if not date_rdv or not lieu_rdv:
+        return Response({'success': False, 'message': 'date_rdv et lieu_rdv sont obligatoires.'}, status=400)
+
+    if s.statut == 'DECLARE':
+        s.statut = 'EN_COURS'
+        s.save()
+
+    msg = (
+        f"Un rendez-vous d'inspection a ete planifie pour votre sinistre {s.numero_sinistre}.\n"
+        f"Date : {date_rdv}\n"
+        f"Lieu : {lieu_rdv}"
+    )
+    if notes:
+        msg += f'\nNotes : {notes}'
+
+    creer_notification(
+        s.utilisateur,
+        titre=f'RDV Inspection - {s.numero_sinistre}',
+        message=msg,
+        type_notif='SINISTRE',
+        lien=f'/sinistres/{s.id}/',
+    )
+
+    return Response({
+        'success': True,
+        'message': 'Rendez-vous planifie. Client notifie.',
+        'rdv': {
+            'sinistre_id':  s.id,
+            'sinistre_num': s.numero_sinistre,
+            'statut':       s.statut,
+            'date_rdv':     date_rdv,
+            'lieu_rdv':     lieu_rdv,
+            'notes':        notes,
+            'client':       f'{s.utilisateur.prenom} {s.utilisateur.nom}',
+            'telephone':    s.utilisateur.telephone,
+        },
+    })
+
+
+@api_view(['PUT'])
+def expert_cloturer(request, sinistre_id):
+    expert, err = get_expert_from_token(request)
+    if err: return err
+
+    try:
+        s = Sinistre.objects.select_related('utilisateur').get(id=sinistre_id, expert=expert)
+    except Sinistre.DoesNotExist:
+        return Response({'success': False, 'message': 'Sinistre non trouve.'}, status=404)
+
+    statut_final  = request.data.get('statut_final', 'CLOTURE')
+    notes_cloture = request.data.get('notes_cloture', '').strip()
+
+    STATUTS_FINAUX = ['CLOTURE', 'INDEMNISE', 'REJETE']
+    if statut_final not in STATUTS_FINAUX:
+        return Response(
+            {'success': False, 'message': f'Statut final invalide. Valeurs acceptees : {STATUTS_FINAUX}'},
+            status=400
+        )
+
+    ancien        = s.statut
+    s.statut      = statut_final
+    s.date_cloture = timezone.now()
+    if notes_cloture and s.rapport_expert:
+        s.rapport_expert = str(s.rapport_expert) + f'\n\n[Cloture] {notes_cloture}'
+    elif notes_cloture:
+        s.rapport_expert = f'[Cloture] {notes_cloture}'
+    s.save()
+
+    messages_statut = {
+        'CLOTURE':   'Votre dossier sinistre a ete cloture.',
+        'INDEMNISE': f'Votre dossier sinistre a ete cloture. Indemnisation : {s.montant_indemnise} MRU.' if s.montant_indemnise else 'Votre dossier a ete cloture avec indemnisation.',
+        'REJETE':    'Votre dossier sinistre a ete rejete apres expertise.',
+    }
+
+    creer_notification(
+        s.utilisateur,
+        titre=f'Dossier sinistre {s.numero_sinistre} cloture',
+        message=messages_statut[statut_final],
+        type_notif='SINISTRE',
+        lien=f'/sinistres/{s.id}/',
+    )
+
+    return Response({
+        'success': True,
+        'message': f'Dossier cloture : {statut_final}',
+        'sinistre': {
+            'id':           s.id,
+            'statut':       s.statut,
+            'date_cloture': str(s.date_cloture)[:19],
+        },
+    })
+@api_view(['GET', 'POST'])
+def admin_utilisateurs(request):
+    admin, err = get_admin_from_token(request)
+    if err: return err
+    
+    if request.method == 'POST':
+        # DEBUG TEMPORAIRE — à retirer après
+        print("=== DATA REÇUE ===", request.data)
+        
+        nom       = request.data.get('nom', '').strip()
+        prenom    = request.data.get('prenom', '').strip()
+        telephone = request.data.get('telephone', '').strip()
+        
+        if not nom or not prenom or not telephone:
+            return Response({
+                'success': False,
+                'message': 'Nom, prenom et telephone obligatoires.',
+                'recu': dict(request.data)  # DEBUG
+            }, status=400)
+        # ... reste du code
