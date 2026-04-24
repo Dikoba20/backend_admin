@@ -69,7 +69,6 @@ class ContratSerializer(serializers.ModelSerializer):
 class ContratCreateSerializer(serializers.Serializer):
     vehicule_id    = serializers.IntegerField()
     type_assurance = serializers.ChoiceField(choices=['TOUS_RISQUES', 'TIERS'])
-    # ✅ 3 mois ajouté + date_debut/date_fin optionnelles (calculées par views.py)
     duree_mois     = serializers.ChoiceField(choices=[3, 6, 12], default=12)
     prime_montant  = serializers.DecimalField(max_digits=12, decimal_places=2)
     date_debut     = serializers.DateField(required=False)
@@ -90,18 +89,35 @@ class PaiementSerializer(serializers.ModelSerializer):
 class PaiementCreateSerializer(serializers.Serializer):
     contrat_id = serializers.IntegerField()
     montant    = serializers.DecimalField(max_digits=12, decimal_places=2)
-    methode    = serializers.ChoiceField(choices=['MASRVI', 'VIREMENT', 'ESPECES', 'CARTE'], required=False, default='MASRVI')
+    # ✅ CORRECTION : toutes les methodes disponibles
+    methode    = serializers.ChoiceField(
+        choices=[
+            'BANKILY', 'MASRVI', 'SEDAD', 'BIMBANK',
+            'CLICK', 'RASDI', 'MAURIPOST', 'ATTIJARI',
+            'VIREMENT', 'ESPECES', 'CARTE',
+        ],
+        required=False,
+        default='MASRVI',
+    )
     notes      = serializers.CharField(max_length=500, required=False, allow_blank=True)
 
 class PaiementMobileSerializer(serializers.Serializer):
     contrat_id   = serializers.IntegerField()
     telephone    = serializers.CharField(max_length=20)
     montant      = serializers.DecimalField(max_digits=12, decimal_places=2)
+    # ✅ CORRECTION : toutes les apps bancaires mauritaniennes incluses
     app_paiement = serializers.ChoiceField(choices=[
-        'bankily', 'masrvi', 'sedad', 'bimbank', 'rasdi', 'click'
+        'bankily',
+        'masrvi',
+        'sedad',
+        'bimbank',
+        'rasdi',
+        'click',
+        'mauripost',   # ✅ ajouté
+        'attijari',    # ✅ ajouté
     ])
     notes        = serializers.CharField(max_length=500, required=False, allow_blank=True)
-    # Note: app_paiement est converti en methode Oracle via APP_METHODE_MAP dans views.py
+    # Note: app_paiement est converti en methode via APP_METHODE_MAP dans views.py
 
 
 # ── SINISTRE ──────────────────────────────────────────────────────────────────

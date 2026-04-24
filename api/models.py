@@ -39,11 +39,8 @@ class Vehicule(models.Model):
     valeur_venale    = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, db_column='VALEUR_VENALE')
     couleur          = models.CharField(max_length=50, null=True, blank=True, db_column='COULEUR')
     energie          = models.CharField(max_length=20, null=True, blank=True, db_column='ENERGIE')
-
-    # ✅ CHAMPS AJOUTES — nécessaires pour le calcul de prime
     puissance_cv     = models.IntegerField(null=True, blank=True, default=7, db_column='PUISSANCE_CV')
     nombre_places    = models.IntegerField(null=True, blank=True, default=5, db_column='NOMBRE_PLACES')
-
     photo_url        = models.CharField(max_length=500, null=True, blank=True, db_column='PHOTO_URL')
     carte_grise_url  = models.CharField(max_length=500, null=True, blank=True, db_column='CARTE_GRISE_URL')
     statut           = models.CharField(max_length=20, default='ACTIF', db_column='STATUT')
@@ -85,13 +82,36 @@ class Contrat(models.Model):
 
 
 class Paiement(models.Model):
+    # ✅ Méthodes acceptées par la contrainte Oracle CHK_METHODE_PAIEMENT_V2
+    METHODES_CHOICES = [
+        ('MASRVI',    'Masrvi'),
+        ('VIREMENT',  'Virement'),
+        ('ESPECES',   'Espèces'),
+        ('CARTE',     'Carte bancaire'),
+        ('BANKILY',   'Bankily'),
+        ('SEDAD',     'Sedad'),
+        ('BIMBANK',   'Bimbank'),
+        ('CLICK',     'Click'),
+        ('MAURIPOST', 'MauriPost'),
+        ('ATTIJARI',  'Attijari'),
+        ('RASDI',     'Rasdi'),
+    ]
+
+    # ✅ Statuts acceptés par la contrainte Oracle SYS_C008478
+    STATUTS_CHOICES = [
+        ('EN_ATTENTE', 'En attente'),
+        ('CONFIRME',   'Confirmé'),
+        ('REJETE',     'Rejeté'),
+        ('REMBOURSE',  'Remboursé'),
+    ]
+
     id                = models.AutoField(primary_key=True, db_column='ID')
     contrat           = models.ForeignKey(Contrat, on_delete=models.PROTECT, db_column='CONTRAT_ID')
     utilisateur       = models.ForeignKey(Utilisateur, on_delete=models.PROTECT, db_column='UTILISATEUR_ID')
     montant           = models.DecimalField(max_digits=12, decimal_places=2, db_column='MONTANT')
-    methode           = models.CharField(max_length=30, db_column='METHODE')
+    methode           = models.CharField(max_length=30, choices=METHODES_CHOICES, db_column='METHODE')
     reference         = models.CharField(max_length=100, unique=True, db_column='REFERENCE')
-    statut            = models.CharField(max_length=20, default='EN_ATTENTE', db_column='STATUT')
+    statut            = models.CharField(max_length=20, choices=STATUTS_CHOICES, default='EN_ATTENTE', db_column='STATUT')
     date_paiement     = models.DateTimeField(auto_now_add=True, db_column='DATE_PAIEMENT')
     date_confirmation = models.DateTimeField(null=True, blank=True, db_column='DATE_CONFIRMATION')
     recu_url          = models.CharField(max_length=500, null=True, blank=True, db_column='RECU_URL')

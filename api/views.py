@@ -10,7 +10,6 @@ import random, jwt, uuid, io, base64, requests as req_lib, csv
 from django.conf import settings
 from django.http import HttpResponse
 
-# ✅ CORRIGE : migration vers le nouveau package google.genai
 import google.genai as genai
 import PIL.Image
 
@@ -74,24 +73,23 @@ def creer_notification(utilisateur, titre, message, type_notif='INFO', lien=None
     except Exception:
         pass
 
+# ✅ MAP app_paiement → methode Oracle (doit correspondre à CHK_METHODE_PAIEMENT_V2)
 APP_METHODE_MAP = {
-    'bankily': 'MASRVI',
-    'masrvi':  'MASRVI',
-    'sedad':   'MASRVI',
-    'bimbank': 'MASRVI',
-    'click':   'MASRVI',
-    'rasdi':   'MASRVI',
+    'bankily':   'BANKILY',
+    'masrvi':    'MASRVI',
+    'sedad':     'SEDAD',
+    'bimbank':   'BIMBANK',
+    'click':     'CLICK',
+    'rasdi':     'RASDI',
+    'mauripost': 'MAURIPOST',
+    'attijari':  'ATTIJARI',
 }
 
-def calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree_mois):
-    """
-    Tarification officielle assurance automobile Mauritanie.
-    La prime varie selon la puissance fiscale du vehicule (CV),
-    le nombre de places, le type d'assurance et la duree.
-    """
-    cv = int(puissance_cv or 7)
+# ✅ Statuts de contrat qui autorisent le paiement
+STATUTS_PAYABLES = ['ACCEPTE', 'APPROUVE', 'ACTIF']
 
-    # Tarif de base selon puissance fiscale (CV)
+def calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree_mois):
+    cv = int(puissance_cv or 7)
     if cv <= 4:      tarif_cv = 4_000
     elif cv <= 6:    tarif_cv = 6_000
     elif cv <= 7:    tarif_cv = 8_000
@@ -101,7 +99,6 @@ def calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree
     elif cv <= 20:   tarif_cv = 26_000
     else:            tarif_cv = 32_000
 
-    # Supplement selon nombre de places
     places = int(nombre_places or 5)
     if places <= 5:    supplement_places = 0
     elif places <= 9:  supplement_places = 3_000
@@ -109,13 +106,9 @@ def calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree
     elif places <= 30: supplement_places = 12_000
     else:              supplement_places = 18_000
 
-    # Coefficient type assurance
-    coef_type = 2.5 if type_assurance == 'TOUS_RISQUES' else 1.0
-
-    # Coefficient duree (regle courte duree Mauritanie)
+    coef_type  = 2.5 if type_assurance == 'TOUS_RISQUES' else 1.0
     coefs_duree = {3: 0.35, 6: 0.60, 12: 1.00}
     coef_duree  = coefs_duree.get(int(duree_mois), 1.00)
-
     prime = round((tarif_cv + supplement_places) * coef_type * coef_duree, 2)
 
     return prime, {
@@ -153,10 +146,7 @@ def ia_verifier_carte_grise(request):
             '"chassis": null, "proprietaire": null, "marque": null, "type": null, "genre": null,'
             '"energie": null, "puissance_cv": null, "nombre_places": null, "couleur": null, "annee": null}}\n'
             'Si ce n\'est PAS une carte grise, mets "donnees": null.')
-        resp   = client.models.generate_content(
-            model='gemini-1.5-pro',
-            contents=[prompt, image],
-        )
+        resp   = client.models.generate_content(model='gemini-1.5-pro', contents=[prompt, image])
         text   = resp.text.replace('```json', '').replace('```', '').strip()
         import json as _json
         result = _json.loads(text)
@@ -303,13 +293,15 @@ def verifier_otp_reset(request):
     if timezone.now() > user.otp_expiry:
         return Response({'success': False, 'message': 'Code OTP expire.'}, status=400)
     user.otp_verifie = 1; user.save()
-    reset_token = jwt.encode({'user_id': user.id, 'telephone': user.telephone,
-        'action': 'reset_pin', 'exp': timezone.now()+timedelta(minutes=10)}, settings.SECRET_KEY, algorithm='HS256')
+    reset_token = jwt.encode(
+        {'user_id': user.id, 'telephone': user.telephone,
+         'action': 'reset_pin', 'exp': timezone.now()+timedelta(minutes=10)},
+        settings.SECRET_KEY, algorithm='HS256'
+    )
     return Response({'success': True, 'message': 'OTP verifie.', 'reset_token': reset_token})
 
 @api_view(['POST'])
 def reinitialiser_pin(request):
-    """Ancienne route — conservée pour compatibilité."""
     serializer = ReinitialisationPinSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({'success': False, 'errors': serializer.errors}, status=400)
@@ -332,26 +324,12 @@ def reinitialiser_pin(request):
     user.code_pin = make_password(nouveau_pin); user.save()
     return Response({'success': True, 'message': 'Code PIN reinitialise avec succes.'})
 
-
-# ✅ NOUVELLE ROUTE — appelée par le frontend Flutter sur /api/reinitialiser-mot-de-passe/
 @api_view(['POST'])
 def reinitialiser_mot_de_passe(request):
-    """
-    Réinitialisation du mot de passe (code PIN) via reset_token JWT.
-    Appelée par le frontend sur POST /api/reinitialiser-mot-de-passe/
-
-    Body attendu :
-    {
-        "reset_token": "<token reçu après verifier-otp-reset>",
-        "nouveau_mot_de_passe": "Diko2002",      ← champ utilisé par le frontend
-        "confirmer_mot_de_passe": "Diko2002"     ← optionnel mais recommandé
-    }
-    """
     reset_token          = request.data.get('reset_token', '').strip()
     nouveau_mot_de_passe = request.data.get('nouveau_mot_de_passe', '').strip()
     confirmer            = request.data.get('confirmer_mot_de_passe', '').strip()
 
-    # Validation basique
     if not reset_token:
         return Response({'success': False, 'message': 'reset_token requis.'}, status=400)
     if not nouveau_mot_de_passe:
@@ -359,10 +337,9 @@ def reinitialiser_mot_de_passe(request):
     if confirmer and nouveau_mot_de_passe != confirmer:
         return Response({'success': False, 'message': 'Les mots de passe ne correspondent pas.'}, status=400)
 
-    # Validation longueur/complexité (6-8 caractères, maj, min, chiffre)
     import re
     if not (6 <= len(nouveau_mot_de_passe) <= 8):
-        return Response({'success': False, 'message': 'Le mot de passe doit contenir entre 6 et 8 caractères.'}, status=400)
+        return Response({'success': False, 'message': 'Le mot de passe doit contenir entre 6 et 8 caracteres.'}, status=400)
     if not re.search(r'[A-Z]', nouveau_mot_de_passe):
         return Response({'success': False, 'message': 'Le mot de passe doit contenir au moins une majuscule.'}, status=400)
     if not re.search(r'[a-z]', nouveau_mot_de_passe):
@@ -370,7 +347,6 @@ def reinitialiser_mot_de_passe(request):
     if not re.search(r'[0-9]', nouveau_mot_de_passe):
         return Response({'success': False, 'message': 'Le mot de passe doit contenir au moins un chiffre.'}, status=400)
 
-    # Vérification du token JWT
     try:
         payload = jwt.decode(reset_token, settings.SECRET_KEY, algorithms=['HS256'])
         if payload.get('action') != 'reset_pin':
@@ -380,7 +356,6 @@ def reinitialiser_mot_de_passe(request):
     except jwt.InvalidTokenError:
         return Response({'success': False, 'message': 'Token invalide.'}, status=401)
 
-    # Mise à jour du mot de passe
     try:
         user = Utilisateur.objects.get(id=payload['user_id'])
     except Utilisateur.DoesNotExist:
@@ -388,9 +363,7 @@ def reinitialiser_mot_de_passe(request):
 
     user.code_pin = make_password(nouveau_mot_de_passe)
     user.save()
-
     return Response({'success': True, 'message': 'Mot de passe reinitialise avec succes. Vous pouvez vous connecter.'})
-
 
 # ── PROFIL ────────────────────────────────────────────────────────────────────
 @api_view(['GET', 'PUT'])
@@ -496,17 +469,14 @@ def calculer_prime(request):
         vehicule = Vehicule.objects.get(id=vehicule_id, utilisateur=user)
     except Vehicule.DoesNotExist:
         return Response({'success': False, 'message': 'Vehicule non trouve.'}, status=404)
-
     age = date.today().year - vehicule.annee
     if type_assurance == 'TOUS_RISQUES' and age > 15:
         return Response({
             'success': False,
             'message': f'Vehicule trop ancien ({age} ans) pour Tous Risques. Maximum autorise : 15 ans.'
         }, status=400)
-
     puissance_cv  = vehicule.puissance_cv  or int(request.data.get('puissance_cv')  or 7)
     nombre_places = vehicule.nombre_places or int(request.data.get('nombre_places') or 5)
-
     prime, detail = calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree_mois)
     return Response({'success': True, 'prime_montant': prime, 'detail': {
         'puissance_cv':      detail['puissance_cv'],
@@ -540,57 +510,230 @@ def contrat_detail(request, contrat_id):
 def attestation_contrat(request, contrat_id):
     user, err = get_user_from_token(request)
     if err: return err
+
     try:
         contrat = Contrat.objects.get(id=contrat_id, utilisateur=user)
     except Contrat.DoesNotExist:
         return Response({'success': False, 'message': 'Contrat non trouve.'}, status=404)
-    qr_data = f"ASSURANCY|{contrat.numero_contrat}|{contrat.vehicule.immatriculation}|{contrat.type_assurance}|{contrat.date_debut}|{contrat.date_fin}|{contrat.statut}"
-    qr_img = qrcode.make(qr_data); qr_buffer = io.BytesIO(); qr_img.save(qr_buffer, format='PNG'); qr_buffer.seek(0)
-    BLEU=colors.HexColor('#1535A8'); BLEU2=colors.HexColor('#1A56DB'); GRIS_FOND=colors.HexColor('#F0F4FF')
-    NOIR=colors.HexColor('#1A1A2E'); GRIS_TXT=colors.HexColor('#8492A6'); BORDURE=colors.HexColor('#E2E8F0'); VERT=colors.HexColor('#16A34A')
-    def style(name, **kw): return ParagraphStyle(name, **kw)
-    s_header=style('h',fontSize=20,textColor=colors.white,alignment=TA_CENTER,fontName='Helvetica-Bold')
-    s_subheader=style('sh',fontSize=10,textColor=colors.white,alignment=TA_CENTER,fontName='Helvetica')
-    s_section=style('sec',fontSize=10,textColor=colors.white,fontName='Helvetica-Bold')
-    s_label=style('lbl',fontSize=8,textColor=GRIS_TXT,fontName='Helvetica')
-    s_value=style('val',fontSize=10,textColor=NOIR,fontName='Helvetica-Bold')
-    s_mention=style('men',fontSize=8,textColor=GRIS_TXT,fontName='Helvetica',leading=13)
-    s_footer=style('ftr',fontSize=8,textColor=colors.white,alignment=TA_CENTER,fontName='Helvetica')
-    s_contrat_no=style('cno',fontSize=13,textColor=BLEU,fontName='Helvetica-Bold')
-    s_statut=style('sta',fontSize=12,textColor=VERT,fontName='Helvetica-Bold',alignment=TA_RIGHT)
-    vehicule=contrat.vehicule; type_assurance='Tous Risques' if contrat.type_assurance=='TOUS_RISQUES' else 'Tiers'
-    buffer=io.BytesIO()
-    doc=SimpleDocTemplate(buffer,pagesize=A4,topMargin=1*cm,bottomMargin=1*cm,leftMargin=1.5*cm,rightMargin=1.5*cm)
-    W=18*cm
-    def section_header(titre):
-        t=Table([[Paragraph(f'  {titre}',s_section)]],colWidths=[W])
-        t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),BLEU2),('ROWPADDING',(0,0),(-1,-1),7)])); return t
-    def info_table(rows):
-        t=Table(rows,colWidths=[3.5*cm,5.5*cm,3.5*cm,5.5*cm])
-        t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),colors.white),('ROWPADDING',(0,0),(-1,-1),8),('LINEBELOW',(0,0),(-1,-2),0.5,BORDURE),('BOX',(0,0),(-1,-1),0.5,BORDURE)])); return t
-    elems=[]
-    t=Table([[Paragraph('ASSURANCY',s_header)]],colWidths=[W]); t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),BLEU),('ROWPADDING',(0,0),(-1,-1),14)])); elems.append(t); elems.append(Spacer(1,0.2*cm))
-    t=Table([[Paragraph("ATTESTATION D'ASSURANCE AUTOMOBILE",s_subheader)]],colWidths=[W]); t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),BLEU2),('ROWPADDING',(0,0),(-1,-1),8)])); elems.append(t); elems.append(Spacer(1,0.4*cm))
-    t=Table([[Paragraph(f'N Police : {contrat.numero_contrat}',s_contrat_no),Paragraph(f'Statut : {contrat.statut}',s_statut)]],colWidths=[10*cm,8*cm])
-    t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),GRIS_FOND),('ROWPADDING',(0,0),(-1,-1),10),('BOX',(0,0),(-1,-1),0.5,BORDURE)])); elems.append(t); elems.append(Spacer(1,0.4*cm))
-    elems.append(section_header("INFORMATIONS DE L'ASSURE")); elems.append(Spacer(1,0.2*cm))
-    elems.append(info_table([[Paragraph('Nom complet',s_label),Paragraph(f'{user.prenom} {user.nom}',s_value),Paragraph('Telephone',s_label),Paragraph(user.telephone,s_value)],[Paragraph('NNI',s_label),Paragraph(user.nni or '-',s_value),Paragraph('Email',s_label),Paragraph(user.email or '-',s_value)]]))
-    elems.append(Spacer(1,0.4*cm)); elems.append(section_header('DESCRIPTION DU VEHICULE')); elems.append(Spacer(1,0.2*cm))
-    elems.append(info_table([[Paragraph('Marque',s_label),Paragraph(vehicule.marque,s_value),Paragraph('Modele',s_label),Paragraph(vehicule.modele,s_value)],[Paragraph('Immatriculation',s_label),Paragraph(vehicule.immatriculation,s_value),Paragraph('Annee',s_label),Paragraph(str(vehicule.annee),s_value)],[Paragraph('N Chassis',s_label),Paragraph(vehicule.numero_chassis,s_value),Paragraph('Energie',s_label),Paragraph(vehicule.energie or '-',s_value)],[Paragraph('Puissance',s_label),Paragraph(f'{getattr(vehicule,"puissance_cv","-")} CV',s_value),Paragraph('Nb. Places',s_label),Paragraph(str(getattr(vehicule,"nombre_places","-")),s_value)]]))
-    elems.append(Spacer(1,0.4*cm)); elems.append(section_header('CONDITIONS DU CONTRAT')); elems.append(Spacer(1,0.2*cm))
-    elems.append(info_table([[Paragraph("Type d'assurance",s_label),Paragraph(type_assurance,s_value),Paragraph('Prime totale',s_label),Paragraph(f'{contrat.prime_montant} MRU',s_value)],[Paragraph("Date d'effet",s_label),Paragraph(str(contrat.date_debut),s_value),Paragraph("Date d'expiration",s_label),Paragraph(str(contrat.date_fin),s_value)],[Paragraph('Duree',s_label),Paragraph(f'{contrat.duree_mois} mois',s_value),Paragraph('Usage',s_label),Paragraph('PERSONNEL',s_value)]]))
-    elems.append(Spacer(1,0.4*cm)); elems.append(section_header('GARANTIES ACCORDEES')); elems.append(Spacer(1,0.2*cm))
-    garanties=[['Responsabilite Civile (R.C)','✓'],['Defense et Recours','✓'],['Dommages','✓' if contrat.type_assurance=='TOUS_RISQUES' else '-'],['Incendie','✓' if contrat.type_assurance=='TOUS_RISQUES' else '-'],['Vol','✓' if contrat.type_assurance=='TOUS_RISQUES' else '-'],['Bris de glaces','✓' if contrat.type_assurance=='TOUS_RISQUES' else '-']]
-    g_rows=[[Paragraph(g[0],s_label),Paragraph(g[1],s_value)] for g in garanties]
-    gt=Table(g_rows,colWidths=[14*cm,4*cm]); gt.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),colors.white),('ROWPADDING',(0,0),(-1,-1),7),('LINEBELOW',(0,0),(-1,-2),0.5,BORDURE),('BOX',(0,0),(-1,-1),0.5,BORDURE),('ALIGN',(1,0),(1,-1),'CENTER')])); elems.append(gt); elems.append(Spacer(1,0.4*cm))
-    qr_rl=RLImage(qr_buffer,width=3.5*cm,height=3.5*cm)
-    mention=Paragraph(f'Ce document certifie que le vehicule <b>{vehicule.immatriculation}</b> ({vehicule.marque} {vehicule.modele}) est couvert par <b>ASSURANCY</b> du <b>{contrat.date_debut}</b> au <b>{contrat.date_fin}</b>.<br/><br/>Ce contrat est nul en cas de non-respect des clauses.',s_mention)
-    bt=Table([[qr_rl,mention]],colWidths=[4.5*cm,13.5*cm]); bt.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),GRIS_FOND),('ROWPADDING',(0,0),(-1,-1),12),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('BOX',(0,0),(-1,-1),0.5,BORDURE)])); elems.append(bt); elems.append(Spacer(1,0.3*cm))
-    ft=Table([[Paragraph(f'ASSURANCY - Assurance automobile - Mauritanie | Ref: {contrat.numero_contrat} | Emis le {date.today()}',s_footer)]],colWidths=[W]); ft.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,-1),BLEU),('ROWPADDING',(0,0),(-1,-1),8)])); elems.append(ft)
-    doc.build(elems); buffer.seek(0)
-    response=HttpResponse(buffer,content_type='application/pdf')
-    response['Content-Disposition']=f'inline; filename="attestation_{contrat.numero_contrat}.pdf"'
-    response['Access-Control-Allow-Origin']='*'
+
+    vehicule       = contrat.vehicule
+    type_assurance = 'Tous Risques' if contrat.type_assurance == 'TOUS_RISQUES' else 'Tiers'
+
+    BLEU_FONCE = colors.HexColor('#0D2B8C')
+    BLEU_MID   = colors.HexColor('#1A56DB')
+    BLEU_CLAIR = colors.HexColor('#EEF3FF')
+    VERT       = colors.HexColor('#16A34A')
+    GRIS_TXT   = colors.HexColor('#5A6A85')
+    GRIS_FOND  = colors.HexColor('#F7F9FF')
+    BORDURE    = colors.HexColor('#C9D8F5')
+    NOIR       = colors.HexColor('#0F1B35')
+    BLANC      = colors.white
+
+    W = 18 * cm
+
+    qr_data = (
+        f"ASSURANCY|{contrat.numero_contrat}|{vehicule.immatriculation}"
+        f"|{contrat.type_assurance}|{contrat.date_debut}|{contrat.date_fin}|{contrat.statut}"
+    )
+    qr_img    = qrcode.make(qr_data)
+    qr_buffer = io.BytesIO()
+    qr_img.save(qr_buffer, format='PNG')
+    qr_buffer.seek(0)
+
+    def S(name, **kw):
+        return ParagraphStyle(name, **kw)
+
+    s_logo      = S('logo', fontSize=22, textColor=BLANC,    fontName='Helvetica-Bold', alignment=TA_CENTER)
+    s_soustitre = S('sst',  fontSize=9,  textColor=BLANC,    fontName='Helvetica',      alignment=TA_CENTER, leading=14)
+    s_police_no = S('pno',  fontSize=11, textColor=BLEU_MID, fontName='Helvetica-Bold')
+    s_statut_ok = S('stok', fontSize=11, textColor=VERT,     fontName='Helvetica-Bold', alignment=TA_RIGHT)
+    s_sec_titre = S('sec',  fontSize=9,  textColor=BLANC,    fontName='Helvetica-Bold')
+    s_label     = S('lbl',  fontSize=8,  textColor=GRIS_TXT, fontName='Helvetica')
+    s_valeur    = S('val',  fontSize=9,  textColor=NOIR,     fontName='Helvetica-Bold')
+    s_garantie  = S('gar',  fontSize=8,  textColor=NOIR,     fontName='Helvetica')
+    s_ok        = S('ok',   fontSize=10, textColor=VERT,     fontName='Helvetica-Bold', alignment=TA_CENTER)
+    s_non       = S('non',  fontSize=10, textColor=GRIS_TXT, fontName='Helvetica',      alignment=TA_CENTER)
+    s_mention   = S('men',  fontSize=7,  textColor=GRIS_TXT, fontName='Helvetica',      leading=12)
+    s_footer    = S('ftr',  fontSize=7,  textColor=BLANC,    fontName='Helvetica',      alignment=TA_CENTER)
+
+    def en_tete_section(titre):
+        t = Table([[Paragraph(f'   {titre}', s_sec_titre)]], colWidths=[W])
+        t.setStyle(TableStyle([
+            ('BACKGROUND',    (0, 0), (-1, -1), BLEU_MID),
+            ('TOPPADDING',    (0, 0), (-1, -1), 8),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+            ('LEFTPADDING',   (0, 0), (-1, -1), 10),
+        ]))
+        return t
+
+    def tableau_infos_4col(lignes):
+        col_widths = [3.8 * cm, 5.2 * cm, 3.8 * cm, 5.2 * cm]
+        rows, styles_tab = [], [
+            ('BOX',           (0, 0), (-1, -1), 0.5, BORDURE),
+            ('INNERGRID',     (0, 0), (-1, -1), 0.3, BORDURE),
+            ('VALIGN',        (0, 0), (-1, -1), 'MIDDLE'),
+            ('TOPPADDING',    (0, 0), (-1, -1), 8),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+            ('LEFTPADDING',   (0, 0), (-1, -1), 10),
+        ]
+        for i, row in enumerate(lignes):
+            bg = BLEU_CLAIR if i % 2 == 0 else BLANC
+            styles_tab.append(('BACKGROUND', (0, i), (-1, i), bg))
+            rows.append([
+                Paragraph(row[0], s_label),
+                Paragraph(str(row[1]), s_valeur),
+                Paragraph(row[2], s_label),
+                Paragraph(str(row[3]), s_valeur),
+            ])
+        t = Table(rows, colWidths=col_widths)
+        t.setStyle(TableStyle(styles_tab))
+        return t
+
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4,
+        topMargin=1.2 * cm, bottomMargin=1.2 * cm,
+        leftMargin=1.5 * cm, rightMargin=1.5 * cm,
+    )
+    elems = []
+
+    header_table = Table(
+        [[Paragraph('ASSURANCY', s_logo),
+          Paragraph("ATTESTATION D'ASSURANCE AUTOMOBILE", s_soustitre)]],
+        colWidths=[5 * cm, 13 * cm],
+    )
+    header_table.setStyle(TableStyle([
+        ('BACKGROUND',    (0, 0), (-1, -1), BLEU_FONCE),
+        ('TOPPADDING',    (0, 0), (-1, -1), 18),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 18),
+        ('VALIGN',        (0, 0), (-1, -1), 'MIDDLE'),
+        ('LINEAFTER',     (0, 0), (0, 0), 1, colors.HexColor('#3B6FE0')),
+    ]))
+    elems.append(header_table)
+    elems.append(Spacer(1, 0.3 * cm))
+
+    bandeau = Table(
+        [[Paragraph(f'N° Police :  <b>{contrat.numero_contrat}</b>', s_police_no),
+          Paragraph(f'● Statut : {contrat.statut}', s_statut_ok)]],
+        colWidths=[11 * cm, 7 * cm],
+    )
+    bandeau.setStyle(TableStyle([
+        ('BACKGROUND',    (0, 0), (-1, -1), BLEU_CLAIR),
+        ('BOX',           (0, 0), (-1, -1), 0.8, BLEU_MID),
+        ('TOPPADDING',    (0, 0), (-1, -1), 10),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 10),
+        ('LEFTPADDING',   (0, 0), (0, 0), 14),
+        ('VALIGN',        (0, 0), (-1, -1), 'MIDDLE'),
+    ]))
+    elems.append(bandeau)
+    elems.append(Spacer(1, 0.45 * cm))
+
+    elems.append(en_tete_section("INFORMATIONS DE L'ASSURE"))
+    elems.append(Spacer(1, 0.12 * cm))
+    elems.append(tableau_infos_4col([
+        ('Nom complet', f'{user.prenom} {user.nom}', 'Telephone', user.telephone),
+        ('NNI',         user.nni or '-',              'Email',     user.email or '-'),
+    ]))
+    elems.append(Spacer(1, 0.4 * cm))
+
+    elems.append(en_tete_section('DESCRIPTION DU VEHICULE'))
+    elems.append(Spacer(1, 0.12 * cm))
+    elems.append(tableau_infos_4col([
+        ('Marque',          vehicule.marque,               'Modele',     vehicule.modele),
+        ('Immatriculation', vehicule.immatriculation,      'Annee',      str(vehicule.annee)),
+        ('N Chassis',       vehicule.numero_chassis,       'Energie',    vehicule.energie or '-'),
+        ('Puissance',       f'{getattr(vehicule, "puissance_cv", "-")} CV',
+         'Nb. Places',      str(getattr(vehicule, "nombre_places", "-"))),
+    ]))
+    elems.append(Spacer(1, 0.4 * cm))
+
+    elems.append(en_tete_section('CONDITIONS DU CONTRAT'))
+    elems.append(Spacer(1, 0.12 * cm))
+    elems.append(tableau_infos_4col([
+        ("Type d'assurance", type_assurance,              'Prime totale',      f'{contrat.prime_montant} MRU'),
+        ("Date d'effet",     str(contrat.date_debut),     "Date d'expiration", str(contrat.date_fin)),
+        ('Duree',            f'{contrat.duree_mois} mois', 'Usage',             'PERSONNEL'),
+    ]))
+    elems.append(Spacer(1, 0.4 * cm))
+
+    elems.append(en_tete_section('GARANTIES ACCORDEES'))
+    elems.append(Spacer(1, 0.12 * cm))
+
+    tous_risques = contrat.type_assurance == 'TOUS_RISQUES'
+    garanties = [
+        ('Responsabilite Civile (R.C)',  True),
+        ('Defense et Recours',           True),
+        ('Dommages materiels',           tous_risques),
+        ('Incendie',                     tous_risques),
+        ('Vol',                          tous_risques),
+        ('Bris de glaces',               tous_risques),
+    ]
+
+    gar_rows, gar_styles = [], [
+        ('BOX',           (0, 0), (-1, -1), 0.5, BORDURE),
+        ('INNERGRID',     (0, 0), (-1, -1), 0.3, BORDURE),
+        ('VALIGN',        (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING',    (0, 0), (-1, -1), 7),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
+        ('LEFTPADDING',   (0, 0), (0, -1), 12),
+    ]
+    for i, (nom_g, actif) in enumerate(garanties):
+        gar_styles.append(('BACKGROUND', (0, i), (-1, i), BLEU_CLAIR if i % 2 == 0 else BLANC))
+        gar_rows.append([
+            Paragraph(nom_g, s_garantie),
+            Paragraph('✔', s_ok) if actif else Paragraph('-', s_non),
+        ])
+    gt = Table(gar_rows, colWidths=[14.5 * cm, 3.5 * cm])
+    gt.setStyle(TableStyle(gar_styles))
+    elems.append(gt)
+    elems.append(Spacer(1, 0.45 * cm))
+
+    qr_rl   = RLImage(qr_buffer, width=3.2 * cm, height=3.2 * cm)
+    mention = Paragraph(
+        f'Ce document certifie que le vehicule <b>{vehicule.immatriculation}</b> '
+        f'({vehicule.marque} {vehicule.modele}) est couvert par <b>ASSURANCY</b> '
+        f'du <b>{contrat.date_debut}</b> au <b>{contrat.date_fin}</b>.<br/><br/>'
+        f'Le present contrat est nul en cas de non-respect des clauses contractuelles. '
+        f'Document genere electroniquement, valable sans signature manuscrite.',
+        s_mention,
+    )
+    bloc_qr = Table([[qr_rl, mention]], colWidths=[4 * cm, 14 * cm])
+    bloc_qr.setStyle(TableStyle([
+        ('BACKGROUND',    (0, 0), (-1, -1), GRIS_FOND),
+        ('BOX',           (0, 0), (-1, -1), 0.8, BORDURE),
+        ('LINEBEFORE',    (1, 0), (1, -1), 0.5, BORDURE),
+        ('VALIGN',        (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING',    (0, 0), (-1, -1), 14),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 14),
+        ('LEFTPADDING',   (0, 0), (0, 0), 10),
+        ('LEFTPADDING',   (1, 0), (1, 0), 14),
+    ]))
+    elems.append(bloc_qr)
+    elems.append(Spacer(1, 0.3 * cm))
+
+    footer = Table(
+        [[Paragraph(
+            f'ASSURANCY - Assurance automobile - Mauritanie  |  '
+            f'Ref : {contrat.numero_contrat}  |  Emis le {date.today()}',
+            s_footer,
+        )]],
+        colWidths=[W],
+    )
+    footer.setStyle(TableStyle([
+        ('BACKGROUND',    (0, 0), (-1, -1), BLEU_FONCE),
+        ('TOPPADDING',    (0, 0), (-1, -1), 9),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 9),
+    ]))
+    elems.append(footer)
+
+    doc.build(elems)
+    buffer.seek(0)
+
+    response = HttpResponse(buffer, content_type='application/pdf')
+    response['Content-Disposition'] = (
+        f'inline; filename="attestation_{contrat.numero_contrat}.pdf"'
+    )
+    response['Access-Control-Allow-Origin'] = '*'
     return response
 
 # ── PAIEMENTS ─────────────────────────────────────────────────────────────────
@@ -610,10 +753,14 @@ def paiements(request):
     except Contrat.DoesNotExist:
         return Response({'success': False, 'message': 'Contrat non trouve.'}, status=404)
     reference = 'PAY-' + str(uuid.uuid4()).replace('-','').upper()[:12]
-    paiement  = Paiement.objects.create(
-        contrat=contrat, utilisateur=user, montant=data['montant'],
-        methode=data['methode'], reference=reference, notes=data.get('notes',''), statut='EN_ATTENTE',
-    )
+    try:
+        paiement = Paiement.objects.create(
+            contrat=contrat, utilisateur=user, montant=data['montant'],
+            methode=data['methode'], reference=reference,
+            notes=data.get('notes',''), statut='EN_ATTENTE',
+        )
+    except IntegrityError as e:
+        return Response({'success': False, 'message': f'Erreur paiement : {str(e)}'}, status=400)
     return Response({'success': True, 'message': 'Paiement initie.', 'paiement': PaiementSerializer(paiement).data}, status=201)
 
 @api_view(['GET'])
@@ -630,36 +777,121 @@ def paiement_detail(request, paiement_id):
 def paiement_mobile(request):
     user, err = get_user_from_token(request)
     if err: return err
+
     serializer = PaiementMobileSerializer(data=request.data)
     if not serializer.is_valid():
         return Response({'success': False, 'errors': serializer.errors}, status=400)
+
     data = serializer.validated_data
+
     try:
         contrat = Contrat.objects.get(id=data['contrat_id'], utilisateur=user)
     except Contrat.DoesNotExist:
         return Response({'success': False, 'message': 'Contrat non trouve.'}, status=404)
-    if contrat.statut == 'ACTIF':
-        return Response({'success': False, 'message': 'Ce contrat est deja actif.'}, status=400)
-    if float(data['montant']) != float(contrat.prime_montant):
-        return Response({'success': False, 'message': f'Montant incorrect. Prime attendue : {contrat.prime_montant} MRU.'}, status=400)
-    app_prefix = {'bankily':'BNK','masrvi':'MSR','sedad':'SDD','bimbank':'BIM','rasdi':'RSD','click':'CLK'}
-    prefix    = app_prefix.get(data['app_paiement'],'PAY')
-    reference = f"{prefix}-{str(uuid.uuid4()).replace('-','').upper()[:10]}"
-    methode   = APP_METHODE_MAP.get(data['app_paiement'].lower(),'MASRVI')
-    paiement  = Paiement.objects.create(
-        contrat=contrat, utilisateur=user, montant=data['montant'], methode=methode,
-        reference=reference, statut='CONFIRME', date_confirmation=timezone.now(),
-        notes=f"Paiement via {data['app_paiement'].capitalize()} - Tel: {data['telephone']}" + (f" - {data['notes']}" if data.get('notes') else ''),
+
+    # ✅ Vérifier si déjà payé
+    deja_paye = (
+        contrat.statut == 'ACTIF' and
+        Paiement.objects.filter(contrat=contrat, statut='CONFIRME').exists()
     )
+    if deja_paye:
+        return Response({
+            'success': False,
+            'message': 'Ce contrat est deja actif et paye. Telechargez votre attestation.'
+        }, status=400)
+
+    # ✅ Vérifier que le contrat est dans un statut payable
+    if contrat.statut.upper() not in STATUTS_PAYABLES:
+        return Response({
+            'success': False,
+            'message': (
+                f'Ce contrat ne peut pas etre paye (statut actuel : {contrat.statut}). '
+                f'Il doit etre accepte par votre agent.'
+            )
+        }, status=400)
+
+    # ✅ Vérifier le montant
+    if float(data['montant']) != float(contrat.prime_montant):
+        return Response({
+            'success': False,
+            'message': f'Montant incorrect. Prime attendue : {contrat.prime_montant} MRU.'
+        }, status=400)
+
+    # ✅ Construire la référence et récupérer la méthode correcte
+    app_prefix = {
+        'bankily':   'BNK',
+        'masrvi':    'MSR',
+        'sedad':     'SDD',
+        'bimbank':   'BIM',
+        'rasdi':     'RSD',
+        'click':     'CLK',
+        'mauripost': 'MPT',
+        'attijari':  'ATT',
+    }
+    prefix    = app_prefix.get(data['app_paiement'].lower(), 'PAY')
+    reference = f"{prefix}-{str(uuid.uuid4()).replace('-', '').upper()[:10]}"
+
+    # ✅ Récupérer la méthode Oracle valide depuis le MAP
+    methode = APP_METHODE_MAP.get(data['app_paiement'].lower())
+    if not methode:
+        return Response({
+            'success': False,
+            'message': f"Application de paiement non supportee : {data['app_paiement']}"
+        }, status=400)
+
+    # ✅ Créer le paiement avec try/except pour éviter les erreurs 500
+    try:
+        paiement = Paiement.objects.create(
+            contrat=contrat,
+            utilisateur=user,
+            montant=data['montant'],
+            methode=methode,
+            reference=reference,
+            statut='CONFIRME',
+            date_confirmation=timezone.now(),
+            notes=(
+                f"Paiement via {data['app_paiement'].capitalize()} - Tel: {data['telephone']}"
+                + (f" - {data['notes']}" if data.get('notes') else '')
+            ),
+        )
+    except IntegrityError as e:
+        return Response({
+            'success': False,
+            'message': f'Erreur lors du paiement : {str(e)}'
+        }, status=400)
+
+    # ✅ Mettre à jour le contrat
     contrat.statut = 'ACTIF'
-    qr_data = f"ASSURANCY|{contrat.numero_contrat}|{contrat.vehicule.immatriculation}|{contrat.type_assurance}|{contrat.date_debut}|{contrat.date_fin}|ACTIF"
-    contrat.qr_code_data = qr_data; contrat.save()
-    creer_notification(user, 'Paiement confirme',
-        f"Votre paiement de {data['montant']} MRU pour {contrat.numero_contrat} via {data['app_paiement'].capitalize()} a ete confirme. Ref: {reference}",
-        type_notif='PAIEMENT', lien=f'/contrats/{contrat.id}/')
-    return Response({'success': True, 'message': f'Paiement confirme via {data["app_paiement"].capitalize()} !',
-        'data': {'paiement': PaiementSerializer(paiement).data, 'contrat': ContratSerializer(contrat).data,
-                 'reference': reference, 'qr_code_data': qr_data, 'attestation_url': f'/api/contrats/{contrat.id}/attestation/'}}, status=201)
+    qr_data = (
+        f"ASSURANCY|{contrat.numero_contrat}|{contrat.vehicule.immatriculation}"
+        f"|{contrat.type_assurance}|{contrat.date_debut}|{contrat.date_fin}|ACTIF"
+    )
+    contrat.qr_code_data = qr_data
+    contrat.save()
+
+    creer_notification(
+        user,
+        'Paiement confirme - Attestation disponible',
+        (
+            f"Votre paiement de {data['montant']} MRU pour {contrat.numero_contrat} "
+            f"via {data['app_paiement'].capitalize()} a ete confirme. "
+            f"Ref: {reference}. Votre attestation est maintenant disponible."
+        ),
+        type_notif='PAIEMENT',
+        lien=f'/contrats/{contrat.id}/',
+    )
+
+    return Response({
+        'success': True,
+        'message': f'Paiement confirme via {data["app_paiement"].capitalize()} !',
+        'data': {
+            'paiement':        PaiementSerializer(paiement).data,
+            'contrat':         ContratSerializer(contrat).data,
+            'reference':       reference,
+            'qr_code_data':    qr_data,
+            'attestation_url': f'/api/contrats/{contrat.id}/attestation/',
+        },
+    }, status=201)
 
 @api_view(['POST'])
 def renouveler_contrat(request, contrat_id):
@@ -669,32 +901,73 @@ def renouveler_contrat(request, contrat_id):
         contrat_ancien = Contrat.objects.get(id=contrat_id, utilisateur=user)
     except Contrat.DoesNotExist:
         return Response({'success': False, 'message': 'Contrat non trouve.'}, status=404)
-    app_paiement = request.data.get('app_paiement')
-    telephone    = request.data.get('telephone','')
+
+    app_paiement = request.data.get('app_paiement', '').lower()
+    telephone    = request.data.get('telephone', '')
+
     if not app_paiement:
         return Response({'success': False, 'message': 'app_paiement requis.'}, status=400)
-    nouvelle_debut = contrat_ancien.date_fin; duree = contrat_ancien.duree_mois
-    nouvelle_fin = nouvelle_debut.replace(month=((nouvelle_debut.month-1+duree)%12)+1, year=nouvelle_debut.year+(nouvelle_debut.month-1+duree)//12)
+
+    # ✅ Vérifier que l'app est supportée
+    methode = APP_METHODE_MAP.get(app_paiement)
+    if not methode:
+        return Response({
+            'success': False,
+            'message': f"Application de paiement non supportee : {app_paiement}"
+        }, status=400)
+
+    nouvelle_debut = contrat_ancien.date_fin
+    duree          = contrat_ancien.duree_mois
+    nouvelle_fin   = nouvelle_debut.replace(
+        month=((nouvelle_debut.month-1+duree)%12)+1,
+        year=nouvelle_debut.year+(nouvelle_debut.month-1+duree)//12,
+    )
     numero_renouvellement = 'RNW-' + str(uuid.uuid4()).replace('-', '').upper()[:10]
     nouveau_contrat = Contrat.objects.create(
         numero_contrat=numero_renouvellement,
         utilisateur=user, vehicule=contrat_ancien.vehicule,
         type_assurance=contrat_ancien.type_assurance, duree_mois=contrat_ancien.duree_mois,
-        prime_montant=contrat_ancien.prime_montant, date_debut=nouvelle_debut, date_fin=nouvelle_fin, statut='ACTIF',
+        prime_montant=contrat_ancien.prime_montant, date_debut=nouvelle_debut,
+        date_fin=nouvelle_fin, statut='ACTIF',
     )
-    methode   = APP_METHODE_MAP.get(app_paiement.lower(),'MASRVI')
+
     prefix    = app_paiement[:3].upper()
     reference = f"RNW-{prefix}-{str(uuid.uuid4()).replace('-','').upper()[:8]}"
-    paiement  = Paiement.objects.create(
-        contrat=nouveau_contrat, utilisateur=user, montant=contrat_ancien.prime_montant,
-        methode=methode, reference=reference, statut='CONFIRME', date_confirmation=timezone.now(),
-        notes=f"Renouvellement via {app_paiement} - Tel: {telephone}",
-    )
-    creer_notification(user, 'Contrat renouvele',
+
+    # ✅ Créer le paiement avec try/except
+    try:
+        paiement = Paiement.objects.create(
+            contrat=nouveau_contrat,
+            utilisateur=user,
+            montant=contrat_ancien.prime_montant,
+            methode=methode,
+            reference=reference,
+            statut='CONFIRME',
+            date_confirmation=timezone.now(),
+            notes=f"Renouvellement via {app_paiement} - Tel: {telephone}",
+        )
+    except IntegrityError as e:
+        # Annuler le contrat créé si le paiement échoue
+        nouveau_contrat.delete()
+        return Response({
+            'success': False,
+            'message': f'Erreur renouvellement : {str(e)}'
+        }, status=400)
+
+    creer_notification(
+        user,
+        'Contrat renouvele',
         f"Votre contrat {contrat_ancien.numero_contrat} a ete renouvele jusqu'au {nouvelle_fin}. Nouveau paiement : {reference}",
-        type_notif='CONTRAT')
-    return Response({'success': True, 'message': 'Contrat renouvele avec succes !',
-        'data': {'nouveau_contrat': ContratSerializer(nouveau_contrat).data, 'paiement': PaiementSerializer(paiement).data}}, status=201)
+        type_notif='CONTRAT',
+    )
+    return Response({
+        'success': True,
+        'message': 'Contrat renouvele avec succes !',
+        'data': {
+            'nouveau_contrat': ContratSerializer(nouveau_contrat).data,
+            'paiement':        PaiementSerializer(paiement).data,
+        },
+    }, status=201)
 
 # ── SINISTRES ─────────────────────────────────────────────────────────────────
 @api_view(['GET', 'POST'])
@@ -814,10 +1087,7 @@ def marquer_notification_lue(request, notif_id):
     notif.lu = 1; notif.date_lecture = timezone.now(); notif.save()
     return Response({'success': True, 'message': 'Notification marquee comme lue.'})
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — HELPER
-# ══════════════════════════════════════════════════════
+# ── ADMIN HELPER ──────────────────────────────────────────────────────────────
 def get_admin_from_token(request):
     user, err = get_user_from_token(request)
     if err: return None, err
@@ -828,10 +1098,7 @@ def get_admin_from_token(request):
 def require_admin(request):
     return get_admin_from_token(request)
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — TABLEAU DE BORD
-# ══════════════════════════════════════════════════════
+# ── ADMIN DASHBOARD ───────────────────────────────────────────────────────────
 @api_view(['GET'])
 def admin_dashboard(request):
     admin, err = get_admin_from_token(request)
@@ -905,10 +1172,7 @@ def admin_dashboard(request):
         },
     })
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — UTILISATEURS
-# ══════════════════════════════════════════════════════
+# ── ADMIN UTILISATEURS ────────────────────────────────────────────────────────
 @api_view(['GET', 'POST'])
 def admin_utilisateurs(request):
     admin, err = get_admin_from_token(request)
@@ -956,10 +1220,7 @@ def admin_utilisateur_detail(request, user_id):
     u.statut = 'SUSPENDU'; u.save()
     return Response({'success': True, 'message': 'Utilisateur suspendu.'})
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — CONTRATS
-# ══════════════════════════════════════════════════════
+# ── ADMIN CONTRATS ────────────────────────────────────────────────────────────
 @api_view(['GET'])
 def admin_contrats(request):
     admin, err = get_admin_from_token(request)
@@ -991,10 +1252,7 @@ def admin_contrat_detail(request, contrat_id):
     if 'statut' in request.data: c.statut = request.data['statut']; c.save()
     return Response({'success': True, 'message': 'Contrat mis a jour.'})
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — SINISTRES
-# ══════════════════════════════════════════════════════
+# ── ADMIN SINISTRES ───────────────────────────────────────────────────────────
 @api_view(['GET'])
 def admin_sinistres(request):
     admin, err = get_admin_from_token(request)
@@ -1027,10 +1285,7 @@ def admin_sinistre_detail(request, sinistre_id):
             f'Statut: {ancien} -> {nouveau_statut}', type_notif='SINISTRE')
     return Response({'success': True, 'message': 'Sinistre mis a jour.'})
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — NOTIFICATIONS
-# ══════════════════════════════════════════════════════
+# ── ADMIN NOTIFICATIONS ───────────────────────────────────────────────────────
 @api_view(['POST'])
 def admin_envoyer_notification(request):
     admin, err = get_admin_from_token(request)
@@ -1075,7 +1330,6 @@ def admin_envoyer_notification(request):
         'count': nb, 'nb_destinataires': nb,
     })
 
-
 @api_view(['GET'])
 def admin_notifications_historique(request):
     admin, err = get_admin_from_token(request)
@@ -1088,10 +1342,7 @@ def admin_notifications_historique(request):
               'nb': n['nb'], 'derniere': str(n['derniere'])[:19]} for n in notifs]
     return Response({'success': True, 'historique': data})
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — EXPORT CSV
-# ══════════════════════════════════════════════════════
+# ── ADMIN EXPORT CSV ──────────────────────────────────────────────────────────
 @api_view(['GET'])
 def admin_export(request, type_export):
     admin, err = get_admin_from_token(request)
@@ -1130,10 +1381,7 @@ def admin_export(request, type_export):
         return Response({'success': False, 'message': 'Type export inconnu.'}, status=400)
     return response
 
-
-# ══════════════════════════════════════════════════════
-# ADMIN — TARIFS
-# ══════════════════════════════════════════════════════
+# ── ADMIN TARIFS ──────────────────────────────────────────────────────────────
 @api_view(['GET', 'PUT'])
 def admin_tarifs(request):
     admin, err = get_admin_from_token(request)
@@ -1158,34 +1406,22 @@ def admin_stats_contrats_mois(request):
     data = [{'mois':str(s['mois'])[:7],'total':s['total']} for s in stats]
     return Response({'success': True, 'stats': list(reversed(data))})
 
-
-# ══════════════════════════════════════════════════════
-# AGENT — CONNEXION PAR EMAIL + PASSWORD
-# ══════════════════════════════════════════════════════
+# ── AGENT CONNEXION ───────────────────────────────────────────────────────────
 @api_view(['POST'])
 def connexion_agent(request):
     email    = request.data.get('email', '').strip()
     password = request.data.get('password', '').strip()
 
     if not email or not password:
-        return Response(
-            {'success': False, 'message': 'Email et mot de passe requis.'},
-            status=400
-        )
+        return Response({'success': False, 'message': 'Email et mot de passe requis.'}, status=400)
 
     try:
         user = Utilisateur.objects.get(email=email)
     except Utilisateur.DoesNotExist:
-        return Response(
-            {'success': False, 'message': 'Email ou mot de passe incorrect.'},
-            status=401
-        )
+        return Response({'success': False, 'message': 'Email ou mot de passe incorrect.'}, status=401)
 
     if user.role not in ['AGENT', 'ADMIN']:
-        return Response(
-            {'success': False, 'message': 'Acces refuse. Portail reserve aux agents.'},
-            status=403
-        )
+        return Response({'success': False, 'message': 'Acces refuse. Portail reserve aux agents.'}, status=403)
 
     if user.statut == 'INACTIF':
         return Response({'success': False, 'message': 'Compte non active.'}, status=403)
@@ -1193,10 +1429,7 @@ def connexion_agent(request):
         return Response({'success': False, 'message': "Compte suspendu. Contactez l'administrateur."}, status=403)
 
     if not check_password(password, user.code_pin):
-        return Response(
-            {'success': False, 'message': 'Email ou mot de passe incorrect.'},
-            status=401
-        )
+        return Response({'success': False, 'message': 'Email ou mot de passe incorrect.'}, status=401)
 
     token = generer_token(user)
     return Response({
@@ -1206,25 +1439,19 @@ def connexion_agent(request):
         'user':    UtilisateurSerializer(user).data,
     })
 
-
-# ══════════════════════════════════════════════════════
-# AGENT — LISTE CONTRATS
-# ══════════════════════════════════════════════════════
+# ── AGENT CONTRATS ────────────────────────────────────────────────────────────
 @api_view(['GET'])
 def agent_contrats(request):
     agent, err = get_admin_from_token(request)
     if err: return err
 
     qs = Contrat.objects.select_related('utilisateur', 'vehicule').order_by('-date_souscription')
-
     statut = request.GET.get('statut')
     type_a = request.GET.get('type_assurance')
     search = request.GET.get('search', '')
 
-    if statut and statut != 'TOUS':
-        qs = qs.filter(statut=statut)
-    if type_a and type_a != 'TOUS':
-        qs = qs.filter(type_assurance=type_a)
+    if statut and statut != 'TOUS': qs = qs.filter(statut=statut)
+    if type_a and type_a != 'TOUS': qs = qs.filter(type_assurance=type_a)
     if search:
         from django.db.models import Q
         qs = qs.filter(
@@ -1254,7 +1481,6 @@ def agent_contrats(request):
 
     return Response({'success': True, 'contrats': data, 'total': len(data)})
 
-
 @api_view(['GET', 'PUT'])
 def agent_contrat_detail(request, contrat_id):
     agent, err = get_admin_from_token(request)
@@ -1268,27 +1494,65 @@ def agent_contrat_detail(request, contrat_id):
     if request.method == 'GET':
         return Response({'success': True, 'contrat': ContratSerializer(c).data})
 
-    nouveau_statut = request.data.get('statut')
-    STATUTS_VALIDES = ['EN_ATTENTE', 'ACTIF', 'EXPIRE', 'SUSPENDU', 'ANNULE', 'RENOUVELE']
-    if nouveau_statut and nouveau_statut in STATUTS_VALIDES:
-        ancien = c.statut
-        c.statut = nouveau_statut
-        c.save()
-        creer_notification(
-            c.utilisateur,
-            f'Contrat {c.numero_contrat} mis a jour',
-            f'Statut de votre contrat : {ancien} -> {nouveau_statut}',
-            type_notif='CONTRAT',
-            lien=f'/contrats/{c.id}/'
+    nouveau_statut = request.data.get('statut', '').strip().upper()
+
+    # ✅ Si l'agent envoie ACTIF, on le convertit en ACCEPTE
+    if nouveau_statut == 'ACTIF':
+        nouveau_statut = 'ACCEPTE'
+
+    STATUTS_AGENT = ['EN_ATTENTE', 'ACCEPTE', 'EXPIRE', 'SUSPENDU', 'ANNULE']
+
+    if not nouveau_statut:
+        return Response({'success': False, 'message': 'Le champ statut est requis.'}, status=400)
+
+    if nouveau_statut not in STATUTS_AGENT:
+        return Response({
+            'success': False,
+            'message': f'Statut invalide : {nouveau_statut}. Valeurs acceptees : {STATUTS_AGENT}'
+        }, status=400)
+
+    ancien = c.statut
+    c.statut = nouveau_statut
+    c.save()
+
+    if nouveau_statut == 'ACCEPTE':
+        titre_notif   = f"Contrat {c.numero_contrat} accepte - Paiement requis"
+        message_notif = (
+            f"Bonne nouvelle ! Votre contrat {c.numero_contrat} a ete accepte par votre agent. "
+            f"Vous pouvez maintenant proceder au paiement de {c.prime_montant} MRU "
+            f"pour obtenir votre attestation d'assurance."
         )
-        return Response({'success': True, 'message': f'Statut mis a jour : {nouveau_statut}'})
+    elif nouveau_statut == 'ANNULE':
+        titre_notif   = f"Contrat {c.numero_contrat} annule"
+        message_notif = f"Votre contrat {c.numero_contrat} a ete annule. Contactez votre agent pour plus d'informations."
+    elif nouveau_statut == 'EN_ATTENTE':
+        titre_notif   = f"Contrat {c.numero_contrat} en cours de validation"
+        message_notif = f"Votre contrat {c.numero_contrat} est en cours de validation."
+    else:
+        titre_notif   = f"Contrat {c.numero_contrat} mis a jour"
+        message_notif = f"Statut de votre contrat {c.numero_contrat} mis a jour : {ancien} -> {nouveau_statut}"
 
-    return Response({'success': False, 'message': 'Statut invalide.'}, status=400)
+    creer_notification(
+        c.utilisateur, titre_notif, message_notif,
+        type_notif='CONTRAT', lien=f'/contrats/{c.id}/'
+    )
 
+    return Response({
+        'success': True,
+        'message': f'Statut mis a jour : {ancien} -> {nouveau_statut}',
+        'contrat': {
+            'id':             c.id,
+            'numero_contrat': c.numero_contrat,
+            'statut':         c.statut,
+            'type_assurance': c.type_assurance,
+            'prime_montant':  float(c.prime_montant),
+            'date_debut':     str(c.date_debut),
+            'date_fin':       str(c.date_fin),
+            'client':         f'{c.utilisateur.prenom} {c.utilisateur.nom}',
+            'telephone':      c.utilisateur.telephone,
+        }
+    })
 
-# ══════════════════════════════════════════════════════
-# AGENT — MESSAGERIE INTERNE
-# ══════════════════════════════════════════════════════
 @api_view(['POST'])
 def agent_envoyer_message(request):
     agent, err = get_admin_from_token(request)
@@ -1308,21 +1572,9 @@ def agent_envoyer_message(request):
         return Response({'success': False, 'message': 'Client non trouve.'}, status=404)
 
     lien = f'/contrats/{contrat_id}/' if contrat_id else None
+    creer_notification(client, titre=sujet, message=f'[Agent {agent.prenom} {agent.nom}] : {message}', type_notif='INFO', lien=lien)
 
-    creer_notification(
-        client,
-        titre=sujet,
-        message=f'[Agent {agent.prenom} {agent.nom}] : {message}',
-        type_notif='INFO',
-        lien=lien,
-    )
-
-    return Response({
-        'success': True,
-        'message': f'Message envoye a {client.prenom} {client.nom}.',
-        'destinataire': f'{client.prenom} {client.nom}',
-    })
-
+    return Response({'success': True, 'message': f'Message envoye a {client.prenom} {client.nom}.', 'destinataire': f'{client.prenom} {client.nom}'})
 
 @api_view(['GET'])
 def agent_messages_client(request, client_id):
@@ -1334,11 +1586,7 @@ def agent_messages_client(request, client_id):
     except Utilisateur.DoesNotExist:
         return Response({'success': False, 'message': 'Client non trouve.'}, status=404)
 
-    notifs = Notification.objects.filter(
-        utilisateur=client,
-        type_notif='INFO',
-    ).order_by('-date_envoi')[:50]
-
+    notifs = Notification.objects.filter(utilisateur=client, type_notif='INFO').order_by('-date_envoi')[:50]
     data = [{
         'id':         n.id,
         'titre':      n.titre,
@@ -1348,16 +1596,9 @@ def agent_messages_client(request, client_id):
         'role':       'AGENT',
     } for n in notifs]
 
-    return Response({
-        'success':    True,
-        'messages':   data,
-        'client_nom': f'{client.prenom} {client.nom}',
-    })
+    return Response({'success': True, 'messages': data, 'client_nom': f'{client.prenom} {client.nom}'})
 
-
-# ══════════════════════════════════════════════════════
-# AGENT — SINISTRES
-# ══════════════════════════════════════════════════════
+# ── AGENT SINISTRES ───────────────────────────────────────────────────────────
 @api_view(['GET'])
 def agent_sinistres(request):
     agent, err = get_admin_from_token(request)
@@ -1365,26 +1606,24 @@ def agent_sinistres(request):
 
     qs = Sinistre.objects.select_related('utilisateur', 'contrat').order_by('-date_declaration')
     statut = request.GET.get('statut')
-    if statut and statut != 'TOUS':
-        qs = qs.filter(statut=statut)
+    if statut and statut != 'TOUS': qs = qs.filter(statut=statut)
 
     data = [{
-        'id':              s.id,
-        'numero':          s.numero_sinistre,
-        'client':          f'{s.utilisateur.prenom} {s.utilisateur.nom}',
-        'client_id':       s.utilisateur.id,
-        'telephone':       s.utilisateur.telephone,
-        'contrat':         s.contrat.numero_contrat,
-        'description':     str(s.description),
-        'lieu':            s.lieu_accident or '',
-        'date_accident':   str(s.date_accident)[:10] if s.date_accident else '',
+        'id':               s.id,
+        'numero':           s.numero_sinistre,
+        'client':           f'{s.utilisateur.prenom} {s.utilisateur.nom}',
+        'client_id':        s.utilisateur.id,
+        'telephone':        s.utilisateur.telephone,
+        'contrat':          s.contrat.numero_contrat,
+        'description':      str(s.description),
+        'lieu':             s.lieu_accident or '',
+        'date_accident':    str(s.date_accident)[:10] if s.date_accident else '',
         'date_declaration': str(s.date_declaration)[:10] if s.date_declaration else '',
-        'statut':          s.statut,
-        'montant_estime':  float(s.montant_estime) if s.montant_estime else None,
+        'statut':           s.statut,
+        'montant_estime':   float(s.montant_estime) if s.montant_estime else None,
     } for s in qs]
 
     return Response({'success': True, 'sinistres': data, 'total': len(data)})
-
 
 @api_view(['PUT'])
 def agent_sinistre_detail(request, sinistre_id):
@@ -1396,7 +1635,7 @@ def agent_sinistre_detail(request, sinistre_id):
     except Sinistre.DoesNotExist:
         return Response({'success': False, 'message': 'Sinistre non trouve.'}, status=404)
 
-    nouveau_statut = request.data.get('statut')
+    nouveau_statut  = request.data.get('statut')
     STATUTS_VALIDES = ['DECLARE', 'EN_COURS', 'EXPERTISE', 'APPROUVE', 'REJETE', 'CLOTURE', 'INDEMNISE']
 
     if nouveau_statut and nouveau_statut in STATUTS_VALIDES:
@@ -1405,46 +1644,28 @@ def agent_sinistre_detail(request, sinistre_id):
         if nouveau_statut in ['CLOTURE', 'REJETE', 'INDEMNISE']:
             s.date_cloture = timezone.now()
         s.save()
-
-        creer_notification(
-            s.utilisateur,
-            f'Sinistre {s.numero_sinistre} mis a jour',
-            f'Statut : {ancien} -> {nouveau_statut}',
-            type_notif='SINISTRE',
-            lien=f'/sinistres/{s.id}/'
-        )
+        creer_notification(s.utilisateur, f'Sinistre {s.numero_sinistre} mis a jour',
+            f'Statut : {ancien} -> {nouveau_statut}', type_notif='SINISTRE', lien=f'/sinistres/{s.id}/')
         return Response({'success': True, 'message': f'Sinistre mis a jour : {nouveau_statut}'})
 
     return Response({'success': False, 'message': 'Statut invalide.'}, status=400)
 
-
-# ══════════════════════════════════════════════════════
-# EXPERT — HELPER
-# ══════════════════════════════════════════════════════
+# ── EXPERT HELPER ─────────────────────────────────────────────────────────────
 def get_expert_from_token(request):
     user, err = get_user_from_token(request)
     if err: return None, err
     if user.role != 'EXPERT':
-        return None, Response(
-            {'success': False, 'message': 'Acces reserve aux experts.'},
-            status=403
-        )
+        return None, Response({'success': False, 'message': 'Acces reserve aux experts.'}, status=403)
     return user, None
 
-
-# ── EXPERT : LISTE DES SINISTRES ASSIGNÉS ─────────────
 @api_view(['GET'])
 def expert_sinistres(request):
     expert, err = get_expert_from_token(request)
     if err: return err
 
-    qs = Sinistre.objects.select_related(
-        'utilisateur', 'contrat', 'contrat__vehicule'
-    ).filter(expert=expert).order_by('-date_declaration')
-
+    qs = Sinistre.objects.select_related('utilisateur', 'contrat', 'contrat__vehicule').filter(expert=expert).order_by('-date_declaration')
     statut = request.GET.get('statut')
-    if statut and statut != 'TOUS':
-        qs = qs.filter(statut=statut)
+    if statut and statut != 'TOUS': qs = qs.filter(statut=statut)
 
     data = [{
         'id':               s.id,
@@ -1462,36 +1683,21 @@ def expert_sinistres(request):
         'montant_indemnise':float(s.montant_indemnise)  if s.montant_indemnise else None,
         'rapport_expert':   str(s.rapport_expert) if s.rapport_expert else '',
         'client': {
-            'id':        s.utilisateur.id,
-            'nom':       s.utilisateur.nom,
-            'prenom':    s.utilisateur.prenom,
-            'telephone': s.utilisateur.telephone,
-            'email':     s.utilisateur.email or '',
-            'adresse':   s.utilisateur.adresse or '',
+            'id': s.utilisateur.id, 'nom': s.utilisateur.nom, 'prenom': s.utilisateur.prenom,
+            'telephone': s.utilisateur.telephone, 'email': s.utilisateur.email or '', 'adresse': s.utilisateur.adresse or '',
         },
         'contrat': {
-            'id':             s.contrat.id,
-            'numero':         s.contrat.numero_contrat,
-            'type_assurance': s.contrat.type_assurance,
-            'date_debut':     str(s.contrat.date_debut),
-            'date_fin':       str(s.contrat.date_fin),
+            'id': s.contrat.id, 'numero': s.contrat.numero_contrat,
+            'type_assurance': s.contrat.type_assurance, 'date_debut': str(s.contrat.date_debut), 'date_fin': str(s.contrat.date_fin),
         },
         'vehicule': {
-            'marque':          s.contrat.vehicule.marque,
-            'modele':          s.contrat.vehicule.modele,
-            'annee':           s.contrat.vehicule.annee,
-            'immatriculation': s.contrat.vehicule.immatriculation,
-            'couleur':         s.contrat.vehicule.couleur or '',
-            'energie':         s.contrat.vehicule.energie or '',
-            'valeur_venale':   float(s.contrat.vehicule.valeur_venale) if s.contrat.vehicule.valeur_venale else None,
+            'marque': s.contrat.vehicule.marque, 'modele': s.contrat.vehicule.modele,
+            'annee': s.contrat.vehicule.annee, 'immatriculation': s.contrat.vehicule.immatriculation,
+            'couleur': s.contrat.vehicule.couleur or '', 'energie': s.contrat.vehicule.energie or '',
+            'valeur_venale': float(s.contrat.vehicule.valeur_venale) if s.contrat.vehicule.valeur_venale else None,
         },
-        'documents': [{
-            'id':           d.id,
-            'type':         d.type_document,
-            'nom':          d.nom_fichier,
-            'url':          d.url_fichier,
-            'date_upload':  str(d.date_upload)[:10],
-        } for d in Document.objects.filter(sinistre=s)],
+        'documents': [{'id': d.id, 'type': d.type_document, 'nom': d.nom_fichier, 'url': d.url_fichier, 'date_upload': str(d.date_upload)[:10]}
+                      for d in Document.objects.filter(sinistre=s)],
     } for s in qs]
 
     stats = {
@@ -1500,9 +1706,7 @@ def expert_sinistres(request):
         'expertise': qs.filter(statut='EXPERTISE').count(),
         'clotures':  qs.filter(statut__in=['CLOTURE', 'INDEMNISE']).count(),
     }
-
     return Response({'success': True, 'sinistres': data, 'stats': stats})
-
 
 @api_view(['GET'])
 def expert_sinistre_detail(request, sinistre_id):
@@ -1510,65 +1714,42 @@ def expert_sinistre_detail(request, sinistre_id):
     if err: return err
 
     try:
-        s = Sinistre.objects.select_related(
-            'utilisateur', 'contrat', 'contrat__vehicule'
-        ).get(id=sinistre_id, expert=expert)
+        s = Sinistre.objects.select_related('utilisateur', 'contrat', 'contrat__vehicule').get(id=sinistre_id, expert=expert)
     except Sinistre.DoesNotExist:
         return Response({'success': False, 'message': 'Sinistre non trouve ou non assigne.'}, status=404)
 
     return Response({'success': True, 'sinistre': {
-        'id':               s.id,
-        'numero':           s.numero_sinistre,
-        'statut':           s.statut,
-        'description':      str(s.description),
-        'lieu_accident':    s.lieu_accident or '',
-        'latitude':         float(s.latitude)  if s.latitude  else None,
-        'longitude':        float(s.longitude) if s.longitude else None,
-        'date_accident':    str(s.date_accident)[:19]    if s.date_accident    else '',
+        'id': s.id, 'numero': s.numero_sinistre, 'statut': s.statut,
+        'description': str(s.description), 'lieu_accident': s.lieu_accident or '',
+        'latitude': float(s.latitude) if s.latitude else None, 'longitude': float(s.longitude) if s.longitude else None,
+        'date_accident': str(s.date_accident)[:19] if s.date_accident else '',
         'date_declaration': str(s.date_declaration)[:19] if s.date_declaration else '',
-        'date_expertise':   str(s.date_expertise)[:19]   if s.date_expertise   else None,
-        'date_cloture':     str(s.date_cloture)[:19]     if s.date_cloture     else None,
-        'montant_estime':   float(s.montant_estime)    if s.montant_estime    else None,
-        'montant_indemnise':float(s.montant_indemnise)  if s.montant_indemnise else None,
-        'rapport_expert':   str(s.rapport_expert) if s.rapport_expert else '',
+        'date_expertise': str(s.date_expertise)[:19] if s.date_expertise else None,
+        'date_cloture': str(s.date_cloture)[:19] if s.date_cloture else None,
+        'montant_estime': float(s.montant_estime) if s.montant_estime else None,
+        'montant_indemnise': float(s.montant_indemnise) if s.montant_indemnise else None,
+        'rapport_expert': str(s.rapport_expert) if s.rapport_expert else '',
         'client': {
-            'id':        s.utilisateur.id,
-            'nom':       s.utilisateur.nom,
-            'prenom':    s.utilisateur.prenom,
-            'telephone': s.utilisateur.telephone,
-            'email':     s.utilisateur.email or '',
-            'adresse':   s.utilisateur.adresse or '',
-            'nni':       s.utilisateur.nni or '',
+            'id': s.utilisateur.id, 'nom': s.utilisateur.nom, 'prenom': s.utilisateur.prenom,
+            'telephone': s.utilisateur.telephone, 'email': s.utilisateur.email or '',
+            'adresse': s.utilisateur.adresse or '', 'nni': s.utilisateur.nni or '',
         },
         'contrat': {
-            'id':             s.contrat.id,
-            'numero':         s.contrat.numero_contrat,
-            'type_assurance': s.contrat.type_assurance,
-            'prime_montant':  float(s.contrat.prime_montant),
-            'date_debut':     str(s.contrat.date_debut),
-            'date_fin':       str(s.contrat.date_fin),
+            'id': s.contrat.id, 'numero': s.contrat.numero_contrat,
+            'type_assurance': s.contrat.type_assurance, 'prime_montant': float(s.contrat.prime_montant),
+            'date_debut': str(s.contrat.date_debut), 'date_fin': str(s.contrat.date_fin),
         },
         'vehicule': {
-            'marque':          s.contrat.vehicule.marque,
-            'modele':          s.contrat.vehicule.modele,
-            'annee':           s.contrat.vehicule.annee,
-            'immatriculation': s.contrat.vehicule.immatriculation,
-            'couleur':         s.contrat.vehicule.couleur or '',
-            'energie':         s.contrat.vehicule.energie or '',
-            'numero_chassis':  s.contrat.vehicule.numero_chassis,
-            'valeur_venale':   float(s.contrat.vehicule.valeur_venale) if s.contrat.vehicule.valeur_venale else None,
-            'puissance_cv':    s.contrat.vehicule.puissance_cv,
-            'nombre_places':   s.contrat.vehicule.nombre_places,
+            'marque': s.contrat.vehicule.marque, 'modele': s.contrat.vehicule.modele,
+            'annee': s.contrat.vehicule.annee, 'immatriculation': s.contrat.vehicule.immatriculation,
+            'couleur': s.contrat.vehicule.couleur or '', 'energie': s.contrat.vehicule.energie or '',
+            'numero_chassis': s.contrat.vehicule.numero_chassis,
+            'valeur_venale': float(s.contrat.vehicule.valeur_venale) if s.contrat.vehicule.valeur_venale else None,
+            'puissance_cv': s.contrat.vehicule.puissance_cv, 'nombre_places': s.contrat.vehicule.nombre_places,
         },
-        'documents': [{
-            'id':          d.id,
-            'type':        d.type_document,
-            'nom':         d.nom_fichier,
-            'url':         d.url_fichier,
-            'date_upload': str(d.date_upload)[:10],
-        } for d in Document.objects.filter(sinistre=s)],
+        'documents': [{'id': d.id, 'type': d.type_document, 'nom': d.nom_fichier, 'url': d.url_fichier, 'date_upload': str(d.date_upload)[:10]}
+                      for d in Document.objects.filter(sinistre=s)],
     }})
-
 
 @api_view(['PUT'])
 def expert_soumettre_rapport(request, sinistre_id):
@@ -1584,26 +1765,21 @@ def expert_soumettre_rapport(request, sinistre_id):
     montant_estime = request.data.get('montant_estime')
     montant_indemn = request.data.get('montant_indemnise')
     nouveau_statut = request.data.get('statut')
-
     STATUTS_VALIDES = ['EN_COURS', 'EXPERTISE', 'APPROUVE', 'REJETE', 'CLOTURE', 'INDEMNISE']
 
     if not rapport:
         return Response({'success': False, 'message': 'Le rapport est obligatoire.'}, status=400)
-
     if nouveau_statut and nouveau_statut not in STATUTS_VALIDES:
         return Response({'success': False, 'message': f'Statut invalide : {nouveau_statut}'}, status=400)
 
-    ancien_statut     = s.statut
-    s.rapport_expert  = rapport
-    if montant_estime  is not None: s.montant_estime   = float(montant_estime)
+    ancien_statut    = s.statut
+    s.rapport_expert = rapport
+    if montant_estime  is not None: s.montant_estime    = float(montant_estime)
     if montant_indemn  is not None: s.montant_indemnise = float(montant_indemn)
     if nouveau_statut:
         s.statut = nouveau_statut
-        if nouveau_statut == 'EXPERTISE':
-            s.date_expertise = timezone.now()
-        if nouveau_statut in ['CLOTURE', 'INDEMNISE', 'REJETE']:
-            s.date_cloture = timezone.now()
-
+        if nouveau_statut == 'EXPERTISE':      s.date_expertise = timezone.now()
+        if nouveau_statut in ['CLOTURE', 'INDEMNISE', 'REJETE']: s.date_cloture = timezone.now()
     s.save()
 
     creer_notification(
@@ -1611,24 +1787,16 @@ def expert_soumettre_rapport(request, sinistre_id):
         f'Expertise sinistre {s.numero_sinistre}',
         f"Rapport soumis par l'expert. Statut : {ancien_statut} -> {s.statut}."
         + (f' Montant estime : {s.montant_estime} MRU.' if s.montant_estime else ''),
-        type_notif='SINISTRE',
-        lien=f'/sinistres/{s.id}/',
+        type_notif='SINISTRE', lien=f'/sinistres/{s.id}/',
     )
 
-    return Response({
-        'success': True,
-        'message': 'Rapport soumis avec succes.',
-        'sinistre': {
-            'id':                s.id,
-            'statut':            s.statut,
-            'rapport_expert':    str(s.rapport_expert),
-            'montant_estime':    float(s.montant_estime)    if s.montant_estime    else None,
-            'montant_indemnise': float(s.montant_indemnise) if s.montant_indemnise else None,
-            'date_expertise':    str(s.date_expertise)[:19] if s.date_expertise    else None,
-            'date_cloture':      str(s.date_cloture)[:19]   if s.date_cloture      else None,
-        },
-    })
-
+    return Response({'success': True, 'message': 'Rapport soumis avec succes.', 'sinistre': {
+        'id': s.id, 'statut': s.statut, 'rapport_expert': str(s.rapport_expert),
+        'montant_estime': float(s.montant_estime) if s.montant_estime else None,
+        'montant_indemnise': float(s.montant_indemnise) if s.montant_indemnise else None,
+        'date_expertise': str(s.date_expertise)[:19] if s.date_expertise else None,
+        'date_cloture': str(s.date_cloture)[:19] if s.date_cloture else None,
+    }})
 
 @api_view(['POST'])
 def expert_planifier_rdv(request, sinistre_id):
@@ -1648,40 +1816,22 @@ def expert_planifier_rdv(request, sinistre_id):
         return Response({'success': False, 'message': 'date_rdv et lieu_rdv sont obligatoires.'}, status=400)
 
     if s.statut == 'DECLARE':
-        s.statut = 'EN_COURS'
-        s.save()
+        s.statut = 'EN_COURS'; s.save()
 
     msg = (
         f"Un rendez-vous d'inspection a ete planifie pour votre sinistre {s.numero_sinistre}.\n"
-        f"Date : {date_rdv}\n"
-        f"Lieu : {lieu_rdv}"
+        f"Date : {date_rdv}\nLieu : {lieu_rdv}"
     )
-    if notes:
-        msg += f'\nNotes : {notes}'
+    if notes: msg += f'\nNotes : {notes}'
 
-    creer_notification(
-        s.utilisateur,
-        titre=f'RDV Inspection - {s.numero_sinistre}',
-        message=msg,
-        type_notif='SINISTRE',
-        lien=f'/sinistres/{s.id}/',
-    )
+    creer_notification(s.utilisateur, titre=f'RDV Inspection - {s.numero_sinistre}',
+        message=msg, type_notif='SINISTRE', lien=f'/sinistres/{s.id}/')
 
-    return Response({
-        'success': True,
-        'message': 'Rendez-vous planifie. Client notifie.',
-        'rdv': {
-            'sinistre_id':  s.id,
-            'sinistre_num': s.numero_sinistre,
-            'statut':       s.statut,
-            'date_rdv':     date_rdv,
-            'lieu_rdv':     lieu_rdv,
-            'notes':        notes,
-            'client':       f'{s.utilisateur.prenom} {s.utilisateur.nom}',
-            'telephone':    s.utilisateur.telephone,
-        },
-    })
-
+    return Response({'success': True, 'message': 'Rendez-vous planifie. Client notifie.', 'rdv': {
+        'sinistre_id': s.id, 'sinistre_num': s.numero_sinistre, 'statut': s.statut,
+        'date_rdv': date_rdv, 'lieu_rdv': lieu_rdv, 'notes': notes,
+        'client': f'{s.utilisateur.prenom} {s.utilisateur.nom}', 'telephone': s.utilisateur.telephone,
+    }})
 
 @api_view(['PUT'])
 def expert_cloturer(request, sinistre_id):
@@ -1695,16 +1845,13 @@ def expert_cloturer(request, sinistre_id):
 
     statut_final  = request.data.get('statut_final', 'CLOTURE')
     notes_cloture = request.data.get('notes_cloture', '').strip()
-
     STATUTS_FINAUX = ['CLOTURE', 'INDEMNISE', 'REJETE']
-    if statut_final not in STATUTS_FINAUX:
-        return Response(
-            {'success': False, 'message': f'Statut final invalide. Valeurs acceptees : {STATUTS_FINAUX}'},
-            status=400
-        )
 
-    ancien        = s.statut
-    s.statut      = statut_final
+    if statut_final not in STATUTS_FINAUX:
+        return Response({'success': False, 'message': f'Statut final invalide. Valeurs acceptees : {STATUTS_FINAUX}'}, status=400)
+
+    ancien         = s.statut
+    s.statut       = statut_final
     s.date_cloture = timezone.now()
     if notes_cloture and s.rapport_expert:
         s.rapport_expert = str(s.rapport_expert) + f'\n\n[Cloture] {notes_cloture}'
@@ -1718,40 +1865,9 @@ def expert_cloturer(request, sinistre_id):
         'REJETE':    'Votre dossier sinistre a ete rejete apres expertise.',
     }
 
-    creer_notification(
-        s.utilisateur,
-        titre=f'Dossier sinistre {s.numero_sinistre} cloture',
-        message=messages_statut[statut_final],
-        type_notif='SINISTRE',
-        lien=f'/sinistres/{s.id}/',
-    )
+    creer_notification(s.utilisateur, titre=f'Dossier sinistre {s.numero_sinistre} cloture',
+        message=messages_statut[statut_final], type_notif='SINISTRE', lien=f'/sinistres/{s.id}/')
 
-    return Response({
-        'success': True,
-        'message': f'Dossier cloture : {statut_final}',
-        'sinistre': {
-            'id':           s.id,
-            'statut':       s.statut,
-            'date_cloture': str(s.date_cloture)[:19],
-        },
-    })
-@api_view(['GET', 'POST'])
-def admin_utilisateurs(request):
-    admin, err = get_admin_from_token(request)
-    if err: return err
-    
-    if request.method == 'POST':
-        # DEBUG TEMPORAIRE — à retirer après
-        print("=== DATA REÇUE ===", request.data)
-        
-        nom       = request.data.get('nom', '').strip()
-        prenom    = request.data.get('prenom', '').strip()
-        telephone = request.data.get('telephone', '').strip()
-        
-        if not nom or not prenom or not telephone:
-            return Response({
-                'success': False,
-                'message': 'Nom, prenom et telephone obligatoires.',
-                'recu': dict(request.data)  # DEBUG
-            }, status=400)
-        # ... reste du code
+    return Response({'success': True, 'message': f'Dossier cloture : {statut_final}', 'sinistre': {
+        'id': s.id, 'statut': s.statut, 'date_cloture': str(s.date_cloture)[:19],
+    }})

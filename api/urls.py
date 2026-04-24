@@ -14,8 +14,6 @@ urlpatterns = [
     path('mot-de-passe-oublie/',                        views.mot_de_passe_oublie),
     path('verifier-otp-reset/',                         views.verifier_otp_reset),
     path('reinitialiser-pin/',                          views.reinitialiser_pin),
-
-    # ✅ CORRIGE : alias pour le frontend qui appelle /api/reinitialiser-mot-de-passe/
     path('reinitialiser-mot-de-passe/',                 views.reinitialiser_mot_de_passe),
 
     path('profil/',                                     views.profil),
@@ -83,6 +81,7 @@ urlpatterns = [
 
     path('agent/messages/envoyer/',                     views.agent_envoyer_message),
     path('agent/messages/client/<int:client_id>/',      views.agent_messages_client),
+    path('agent/messages/<int:client_id>/',             views.agent_messages_client),  # ✅ alias
 
     path('agent/sinistres/',                            views.agent_sinistres),
     path('agent/sinistres/<int:sinistre_id>/',          views.agent_sinistre_detail),
