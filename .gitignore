@@ -1,0 +1,6 @@
+backend/settings.py
+__pycache__/
+*.pyc
+media/
+.env
+db.sqlite3
