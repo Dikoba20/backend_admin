@@ -156,21 +156,21 @@ STATUTS_PAYABLES = ['ACCEPTE', 'APPROUVE', 'ACTIF']
 
 def calculer_prime_mauritanie(puissance_cv, nombre_places, type_assurance, duree_mois):
     cv = int(puissance_cv or 7)
-    if cv <= 4:      tarif_cv = 4_000
-    elif cv <= 6:    tarif_cv = 6_000
-    elif cv <= 7:    tarif_cv = 8_000
-    elif cv <= 10:   tarif_cv = 12_000
-    elif cv <= 13:   tarif_cv = 16_000
-    elif cv <= 15:   tarif_cv = 20_000
-    elif cv <= 20:   tarif_cv = 26_000
-    else:            tarif_cv = 32_000
+    if cv <= 4:      tarif_cv = 400    # 4 000 MRO → 400 MRU
+    elif cv <= 6:    tarif_cv = 600
+    elif cv <= 7:    tarif_cv = 800
+    elif cv <= 10:   tarif_cv = 1_200
+    elif cv <= 13:   tarif_cv = 1_600
+    elif cv <= 15:   tarif_cv = 2_000
+    elif cv <= 20:   tarif_cv = 2_600
+    else:            tarif_cv = 3_200
 
     places = int(nombre_places or 5)
     if places <= 5:    supplement_places = 0
-    elif places <= 9:  supplement_places = 3_000
-    elif places <= 15: supplement_places = 7_000
-    elif places <= 30: supplement_places = 12_000
-    else:              supplement_places = 18_000
+    elif places <= 9:  supplement_places = 300
+    elif places <= 15: supplement_places = 700
+    elif places <= 30: supplement_places = 1_200
+    else:              supplement_places = 1_800
 
     coef_type   = 2.5 if type_assurance == 'TOUS_RISQUES' else 1.0
     coefs_duree = {3: 0.35, 6: 0.60, 12: 1.00}
@@ -479,24 +479,75 @@ def renvoyer_otp(request):
 
 @api_view(['POST'])
 def mot_de_passe_oublie(request):
-    telephone = request.data.get('telephone','').strip()
-    email     = request.data.get('email','').strip()
+    telephone = request.data.get('telephone', '').strip()
+    email     = request.data.get('email', '').strip()
+
     if not telephone and not email:
         return Response({'success': False, 'message': 'Telephone ou email requis.'}, status=400)
+
     user = None
     if telephone:
-        try: user = Utilisateur.objects.get(telephone=telephone)
-        except Utilisateur.DoesNotExist: pass
+        try:
+            user = Utilisateur.objects.get(telephone=telephone)
+        except Utilisateur.DoesNotExist:
+            pass
     if user is None and email:
-        try: user = Utilisateur.objects.get(email=email)
-        except Utilisateur.DoesNotExist: pass
+        try:
+            user = Utilisateur.objects.get(email=email)
+        except Utilisateur.DoesNotExist:
+            pass
+
     if user is None:
         return Response({'success': False, 'message': 'Aucun compte trouve.'}, status=404)
-    otp = generer_otp()
-    user.otp_code = otp; user.otp_expiry = timezone.now()+timedelta(minutes=5); user.otp_verifie = 0; user.save()
-    print(f"=== OTP RESET PIN pour {user.telephone} : {otp} ===")
-    return Response({'success': True, 'message': 'Code envoye.', 'telephone': user.telephone, 'otp_debug': otp})
 
+    # Vérifier que l'utilisateur a un vrai email
+    if not user.email or '@' not in user.email:
+        return Response({
+            'success': False,
+            'message': 'Aucune adresse email associée à ce compte.'
+        }, status=400)
+
+    otp = generer_otp()
+    user.otp_code   = otp
+    user.otp_expiry = timezone.now() + timedelta(minutes=5)
+    user.otp_verifie = 0
+    user.save()
+
+    # ── Envoi email réel ──────────────────────────────────────────────────────
+    from django.core.mail import send_mail
+
+    sujet  = 'AssurAncy — Code de réinitialisation'
+    corps  = (
+        f"Bonjour {user.prenom},\n\n"
+        f"Votre code de réinitialisation de mot de passe est :\n\n"
+        f"    {otp}\n\n"
+        f"Ce code est valable 5 minutes.\n"
+        f"Si vous n'avez pas demandé cette réinitialisation, ignorez cet email.\n\n"
+        f"— L'équipe AssurAncy"
+    )
+
+    try:
+        send_mail(
+            subject      = sujet,
+            message      = corps,
+            from_email   = settings.DEFAULT_FROM_EMAIL,
+            recipient_list = [user.email],
+            fail_silently = False,
+        )
+        email_envoye = True
+    except Exception as e:
+        print(f"=== ERREUR ENVOI EMAIL : {e} ===")
+        email_envoye = False
+
+    print(f"=== OTP RESET pour {user.telephone} ({user.email}) : {otp} ===")
+
+    return Response({
+        'success':   True,
+        'message':   f'Code envoyé à {user.email}.' if email_envoye else 'Code généré (erreur email).',
+        'telephone': user.telephone,
+        # Retire otp_debug en production !
+        'otp_debug': otp,
+    })
 @api_view(['POST'])
 def verifier_otp_reset(request):
     telephone = request.data.get('telephone','').strip()
@@ -652,7 +703,7 @@ def contrats(request):
         utilisateur=user, vehicule=vehicule,
         type_assurance=vdata['type_assurance'], duree_mois=vdata['duree_mois'],
         prime_montant=vdata['prime_montant'], date_debut=vdata['date_debut'],
-        date_fin=vdata['date_fin'], signature_url=vdata.get('signature_url',''), statut='EN_ATTENTE',
+        date_fin=vdata['date_fin'], signature_url=vdata.get('signature_url',''), statut='ACCEPTE',
     )
     return Response({'success': True, 'message': 'Contrat cree.', 'contrat': ContratSerializer(contrat).data}, status=201)
 
@@ -977,6 +1028,7 @@ def attestation_contrat(request, contrat_id):
     response['Access-Control-Allow-Origin'] = '*'
     return response
     
+
 @api_view(['GET', 'POST'])
 def paiements(request):
     user, err = get_user_from_token(request)
@@ -1043,13 +1095,9 @@ def paiement_mobile(request):
     except Contrat.DoesNotExist:
         return Response({'success': False, 'message': 'Contrat non trouve.'}, status=404)
 
-    # Contrat déjà payé ?
-    deja_paye = (
-        contrat.statut == 'ACTIF' and
-        Paiement.objects.filter(contrat=contrat, statut='CONFIRME').exists()
-    )
+    deja_paye = Paiement.objects.filter(contrat=contrat, statut='CONFIRME').exists()
     if deja_paye:
-        return Response({'success': False, 'message': 'Ce contrat est deja actif et paye.'}, status=400)
+        return Response({'success': False, 'message': 'Ce contrat est deja paye.'}, status=400)
 
     # Paiement déjà en attente pour ce contrat ? (évite les doublons)
     paiement_en_attente = Paiement.objects.filter(
@@ -2382,3 +2430,5 @@ def soumettre_pin(request, reference):
             'reference': paiement.reference,
         }
     })
+
+    
